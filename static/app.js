@@ -646,18 +646,62 @@ function setupMarker(sessionId) {
     paintPreview(draft.rects);
   }
 
+  const normText = (text) => (text || '').replace(/\s+/g, '').trim();
+  const areaOf = (rects) => rects.reduce((sum, r) => sum + r.w * r.h, 0);
+
+  function overlapArea(a, b) {
+    let total = 0;
+    a.forEach((ra) => b.forEach((rb) => {
+      const l = Math.max(ra.l, rb.l);
+      const t = Math.max(ra.t, rb.t);
+      const r = Math.min(ra.l + ra.w, rb.l + rb.w);
+      const btm = Math.min(ra.t + ra.h, rb.t + rb.h);
+      if (r > l && btm > t) total += (r - l) * (btm - t);
+    }));
+    return total;
+  }
+
+  // 同一段反复画只算一次：文字包含关系算重复，几何高度重叠也算重复；
+  // 新的一笔如果覆盖得更全，就把旧的替换掉，而不是叠加。
+  function addStroke(stroke) {
+    const key = normText(stroke.text);
+    for (let i = 0; i < strokes.length; i += 1) {
+      const other = strokes[i];
+      const otherKey = normText(other.text);
+      if (key && otherKey && otherKey === key) return false;
+      if (key && otherKey && otherKey.includes(key)) return false;
+      if (key && otherKey && key.includes(otherKey)) {
+        strokes[i] = stroke;
+        repaintStrokes();
+        return true;
+      }
+      const oldArea = areaOf(other.rects);
+      const newArea = areaOf(stroke.rects);
+      const inter = overlapArea(other.rects, stroke.rects);
+      if (inter > 0 && inter / Math.min(oldArea, newArea) > 0.75) {
+        if (newArea > oldArea) {
+          strokes[i] = stroke;
+          repaintStrokes();
+        }
+        return true;
+      }
+    }
+    strokes.push(stroke);
+    repaintStrokes();
+    return true;
+  }
+
   function onUp() {
     if (!draft) return;
     if (draft.range && draft.rects.length) {
       const selected = extractSelection(draft.range);
       if (selected.text || selected.images.length) {
-        strokes.push({
+        addStroke({
           text: selected.text,
           images: selected.images,
           messageId: messageIdOf(draft.range.commonAncestorContainer),
           rects: draft.rects,
         });
-        repaintStrokes();
       }
     }
     draft = null;

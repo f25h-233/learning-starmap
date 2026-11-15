@@ -64,6 +64,18 @@ def _run_extraction(settings: config.Settings, session_id: int) -> None:
         conn.close()
 
 
+def _asset_version() -> str:
+    """静态文件的 mtime 当版本号：改了 JS/CSS 浏览器就会重新拉，不会拿旧的。"""
+    stamp = 0
+    for name in ("app.js", "app.css"):
+        path = ROOT / "static" / name
+        if path.is_file():
+            stamp = max(stamp, int(path.stat().st_mtime))
+    return str(stamp)
+
+
+ASSET_VERSION = _asset_version()
+
 SIGNAL_LABELS = {
     "error_corrected": "纠错——你原来的做法被推翻了",
     "stuck_then_solved": "卡住之后通了",
@@ -157,6 +169,7 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
             "stats": store.subject_stats(conn, int(subject["id"])),
             "embed_status": embed.status(settings),
             "card_tier": cards_svc.get_tier(conn),
+            "asset_v": ASSET_VERSION,
         }
         ctx.update(extra)
         return ctx
