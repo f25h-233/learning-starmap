@@ -1,0 +1,378 @@
+"""学习星图 · 服务端入口。
+
+一个进程、一套 Python 依赖、一份 SQLite。手机/电脑浏览器访问同一个地址就是同一份数据。
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any
+
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel, Field
+
+from . import config, db, embed, store
+from .services import cards as cards_svc
+from .services import chat as chat_svc
+from .services import materials as materials_svc
+from .services import search as search_svc
+from .services import tree as tree_svc
+
+ROOT = Path(__file__).resolve().parent.parent
+TEMPLATES = Jinja2Templates(directory=str(ROOT / "templates"))
+
+SEED_SUBJECTS = [
+    ("math", "高等数学", "同济《高等数学》上下册 + 考研数学一的范围"),
+    ("python", "Python", "从语法到工程习惯"),
+]
+
+
+class SessionIn(BaseModel):
+    subject_id: int | None = None
+    title: str | None = None
+
+
+class TurnIn(BaseModel):
+    text: str = ""
+    extract: bool = True
+    image_paths: list[str] = Field(default_factory=list)
+
+
+class TreeIn(BaseModel):
+    subject_id: int
+    material_ids: list[int] = Field(default_factory=list)
+    replace: bool = False
+
+
+# ── 应用工厂 ──────────────────────────────────────────────────────────
+
+
+def create_app(settings: config.Settings | None = None) -> FastAPI:
+    settings = settings or config.load_settings(os.environ.get("STARMAP_CONFIG"))
+    app = FastAPI(title="学习星图", docs_url="/api/docs", redoc_url=None)
+    app.state.settings = settings
+
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    settings.materials_dir.mkdir(parents=True, exist_ok=True)
+    settings.images_dir.mkdir(parents=True, exist_ok=True)
+
+    boot = db.connect(settings.db_path)
+    try:
+        db.migrate(boot)
+        for slug, name, desc in SEED_SUBJECTS:
+            store.ensure_subject(boot, slug, name, desc)
+    finally:
+        boot.close()
+
+    app.mount("/static", StaticFiles(directory=str(ROOT / "static")), name="static")
+
+    def get_conn():
+        conn = db.connect(settings.db_path)
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    # ── 页面公用上下文 ──────────────────────────────────────────────
+    def current_subject(conn, slug: str | None) -> dict:
+        if slug:
+            subject = store.get_subject(conn, slug)
+            if subject:
+                return subject
+        subjects = store.list_subjects(conn)
+        if not subjects:
+            raise HTTPException(500, "没有任何学科")
+        return subjects[0]
+
+    def page_ctx(request: Request, conn, view: str, subject: dict, **extra: Any) -> dict:
+        ctx = {
+            "request": request,
+            "view": view,
+            "subjects": store.list_subjects(conn),
+            "subject": subject,
+            "stats": store.subject_stats(conn, int(subject["id"])),
+            "embed_status": embed.status(settings),
+        }
+        ctx.update(extra)
+        return ctx
+
+    # ═══════════════════════════════════════════════════════════════
+    # 页面
+    # ═══════════════════════════════════════════════════════════════
+
+    @app.get("/", include_in_schema=False)
+    def index():
+        return RedirectResponse("/chat")
+
+    @app.get("/chat", response_class=HTMLResponse)
+    def chat_page(
+        request: Request,
+        subject: str | None = None,
+        session_id: int | None = None,
+        conn=Depends(get_conn),
+    ):
+        subj = current_subject(conn, subject)
+        sessions = store.list_sessions(conn, int(subj["id"]))
+        if session_id is None and sessions:
+            session_id = int(sessions[0]["id"])
+        if session_id is None:
+            session_id = store.create_session(conn, int(subj["id"]))
+            sessions = store.list_sessions(conn, int(subj["id"]))
+        session = store.get_session(conn, session_id)
+        if session is None:
+            raise HTTPException(404, "会话不存在")
+        messages = store.list_messages(conn, session_id)
+        session_drafts = store.session_cards(conn, session_id, statuses=("draft",))
+        session_active = store.session_cards(conn, session_id, statuses=("active",))
+        return TEMPLATES.TemplateResponse(
+            request,
+            "chat.html",
+            page_ctx(
+                request,
+                conn,
+                "chat",
+                subj,
+                sessions=sessions,
+                session=session,
+                messages=messages,
+                drafts=session_drafts,
+                session_cards=session_active,
+            ),
+        )
+
+    @app.get("/tree", response_class=HTMLResponse)
+    def tree_page(request: Request, subject: str | None = None, conn=Depends(get_conn)):
+        subj = current_subject(conn, subject)
+        tree = store.node_tree(conn, int(subj["id"]))
+        counts = store.node_card_counts(conn, int(subj["id"]))
+        materials = store.list_materials(conn, int(subj["id"]))
+        return TEMPLATES.TemplateResponse(
+            request,
+            "tree.html",
+            page_ctx(
+                request,
+                conn,
+                "tree",
+                subj,
+                tree=tree,
+                counts=counts,
+                materials=materials,
+            ),
+        )
+
+    @app.get("/node/{node_id}", response_class=HTMLResponse)
+    def node_page(request: Request, node_id: int, conn=Depends(get_conn)):
+        node = store.node_by_id(conn, node_id)
+        if node is None:
+            raise HTTPException(404, "节点不存在")
+        subj = store.get_subject(conn, int(node["subject_id"]))
+        return TEMPLATES.TemplateResponse(
+            request,
+            "node.html",
+            page_ctx(
+                request,
+                conn,
+                "tree",
+                subj,
+                node=node,
+                breadcrumb=store.node_ancestors(conn, node_id),
+                aliases=store.node_aliases(conn, node_id),
+                cards=store.node_cards(conn, node_id, statuses=("active",)),
+                drafts=store.node_cards(conn, node_id, statuses=("draft",)),
+                children=store.node_children(conn, node_id, int(node["subject_id"])),
+            ),
+        )
+
+    @app.get("/cards", response_class=HTMLResponse)
+    def cards_page(
+        request: Request,
+        subject: str | None = None,
+        status: str = "active",
+        q: str | None = None,
+        conn=Depends(get_conn),
+    ):
+        subj = current_subject(conn, subject)
+        statuses = ("active",) if status == "active" else ("draft",) if status == "draft" else ("active", "draft")
+        if q:
+            cards = search_svc.search_cards(
+                conn, settings, q, subject_id=int(subj["id"]), statuses=statuses
+            )
+        else:
+            cards = store.list_cards(conn, subject_id=int(subj["id"]), statuses=statuses)
+        return TEMPLATES.TemplateResponse(
+            request,
+            "cards.html",
+            page_ctx(
+                request,
+                conn,
+                "cards",
+                subj,
+                cards=cards,
+                status=status,
+                q=q or "",
+            ),
+        )
+
+    @app.get("/card/{card_id}", response_class=HTMLResponse)
+    def card_page(request: Request, card_id: int, conn=Depends(get_conn)):
+        card = cards_svc.card_with_nodes(conn, card_id)
+        if card is None:
+            raise HTTPException(404, "卡片不存在")
+        subj = store.get_subject(conn, int(card["subject_id"])) if card.get("subject_id") else current_subject(conn, None)
+        session = store.get_session(conn, int(card["session_id"])) if card.get("session_id") else None
+        return TEMPLATES.TemplateResponse(
+            request,
+            "card.html",
+            page_ctx(request, conn, "cards", subj, card=card, session=session),
+        )
+
+    @app.get("/materials", response_class=HTMLResponse)
+    def materials_page(request: Request, subject: str | None = None, conn=Depends(get_conn)):
+        subj = current_subject(conn, subject)
+        return TEMPLATES.TemplateResponse(
+            request,
+            "materials.html",
+            page_ctx(
+                request,
+                conn,
+                "materials",
+                subj,
+                materials=store.list_materials(conn, int(subj["id"])),
+            ),
+        )
+
+    @app.get("/search", response_class=HTMLResponse)
+    def search_page(request: Request, q: str = "", subject: str | None = None, conn=Depends(get_conn)):
+        subj = current_subject(conn, subject)
+        result = search_svc.search_all(conn, settings, q, subject_id=int(subj["id"])) if q else {"cards": [], "nodes": []}
+        return TEMPLATES.TemplateResponse(
+            request,
+            "search.html",
+            page_ctx(request, conn, "search", subj, q=q, result=result),
+        )
+
+    # ═══════════════════════════════════════════════════════════════
+    # JSON API
+    # ═══════════════════════════════════════════════════════════════
+
+    @app.get("/api/health")
+    def api_health(conn=Depends(get_conn)):
+        return {
+            "ok": True,
+            "config_sources": [str(p) for p in settings.sources],
+            "db": str(settings.db_path),
+            "embed": embed.status(settings),
+            "subjects": store.list_subjects(conn),
+        }
+
+    @app.post("/api/sessions")
+    def api_create_session(payload: SessionIn, conn=Depends(get_conn)):
+        subject_id = payload.subject_id
+        if subject_id is None:
+            subjects = store.list_subjects(conn)
+            if not subjects:
+                raise HTTPException(400, "没有学科")
+            subject_id = int(subjects[0]["id"])
+        session_id = store.create_session(conn, subject_id, title=payload.title)
+        return {"session_id": session_id}
+
+    @app.post("/api/chat/{session_id}/turn")
+    def api_turn(session_id: int, payload: TurnIn, conn=Depends(get_conn)):
+        if not payload.text.strip() and not payload.image_paths:
+            raise HTTPException(400, "空的输入")
+        try:
+            result = chat_svc.send_turn(
+                conn,
+                settings,
+                session_id,
+                payload.text.strip(),
+                image_paths=payload.image_paths or None,
+            )
+        except Exception as exc:
+            raise HTTPException(502, f"模型调用失败：{exc}") from exc
+
+        response: dict[str, Any] = {"ok": True, **result}
+        if payload.extract:
+            try:
+                response["extraction"] = cards_svc.extract_from_turn(conn, settings, session_id)
+            except Exception as exc:  # 抽卡失败不能影响聊天本身
+                response["extraction_error"] = str(exc)
+        return response
+
+    @app.post("/api/sessions/{session_id}/extract")
+    def api_extract(session_id: int, conn=Depends(get_conn)):
+        try:
+            return cards_svc.extract_from_turn(conn, settings, session_id, force=True)
+        except Exception as exc:
+            raise HTTPException(502, f"抽卡失败：{exc}") from exc
+
+    @app.post("/api/cards/{card_id}/confirm")
+    def api_confirm_card(card_id: int, conn=Depends(get_conn)):
+        card = cards_svc.confirm_card(conn, settings, card_id)
+        if card is None:
+            raise HTTPException(404, "卡片不存在")
+        return {"ok": True, "card": card}
+
+    @app.post("/api/cards/{card_id}/discard")
+    def api_discard_card(card_id: int, conn=Depends(get_conn)):
+        card = cards_svc.confirm_card(conn, settings, card_id, status="deleted")
+        if card is None:
+            raise HTTPException(404, "卡片不存在")
+        return {"ok": True}
+
+    @app.post("/api/materials")
+    def api_upload(
+        file: UploadFile = File(...),
+        subject_id: int = Form(...),
+        kind: str = Form("other"),
+        title: str = Form(""),
+        conn=Depends(get_conn),
+    ):
+        data = file.file.read()
+        if not data:
+            raise HTTPException(400, "空文件")
+        material = materials_svc.save_material(
+            conn,
+            settings,
+            subject_id,
+            file.filename or "upload.bin",
+            data,
+            kind=kind,
+            title=title or None,
+            mime=file.content_type,
+        )
+        return {"ok": True, "material": material}
+
+    @app.post("/api/tree/build")
+    def api_build_tree(payload: TreeIn, conn=Depends(get_conn)):
+        try:
+            return tree_svc.build_tree(
+                conn,
+                settings,
+                payload.subject_id,
+                payload.material_ids,
+                replace=payload.replace,
+            )
+        except Exception as exc:
+            raise HTTPException(502, f"生成树失败：{exc}") from exc
+
+    @app.get("/api/tree/{subject_id}")
+    def api_tree(subject_id: int, conn=Depends(get_conn)):
+        return tree_svc.tree_payload(conn, subject_id)
+
+    @app.get("/api/search")
+    def api_search(q: str, subject_id: int | None = None, conn=Depends(get_conn)):
+        return search_svc.search_all(conn, settings, q, subject_id=subject_id)
+
+    @app.get("/api/cards/{card_id}")
+    def api_card(card_id: int, conn=Depends(get_conn)):
+        card = cards_svc.card_with_nodes(conn, card_id)
+        if card is None:
+            raise HTTPException(404, "卡片不存在")
+        return card
+
+    return app

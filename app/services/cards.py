@@ -1,0 +1,358 @@
+"""抽卡：从真实学习过程里长出元知识卡（设计 §8.2）。
+
+它是整个系统唯一的知识入口——卡不能批量生成，只能从真实学习里长出来。
+
+流程：
+  一段对话 → LLM 判断「值不值得记」→ 抽出 0~3 张卡（草稿）
+  → 每张卡挂到一个知识点（对不上就进「未归类」）→ 用户一键确认后转正
+
+为什么默认是草稿：设计 §8.2 要求「默认路径零决策：你正常学习，卡是副产品」。
+抽出来就自动转正等于让模型替你决定记什么，最后会变成一堆假亮的卡。
+"""
+
+from __future__ import annotations
+
+from typing import Any, Iterable
+
+from .. import embed, prompts, store
+from ..config import Settings
+from ..llm import complete_json
+from ..textutil import clean_text, parse_tags
+
+MAX_NODES_IN_PROMPT = 300
+MAX_TRANSCRIPT_CHARS = 12_000
+ALLOWED_TAGS = ("基础", "易错", "进阶")
+
+
+# ── 输入整理 ──────────────────────────────────────────────────────────
+
+
+def format_transcript(messages: Iterable[dict], limit: int = MAX_TRANSCRIPT_CHARS) -> str:
+    lines: list[str] = []
+    for message in messages:
+        role = message.get("role")
+        if role not in ("user", "assistant"):
+            continue
+        label = "学生" if role == "user" else "老师"
+        content = (message.get("content") or "").strip()
+        if not content:
+            continue
+        lines.append(f"[{label}] {content}")
+    text = "\n\n".join(lines)
+    if len(text) > limit:
+        text = text[-limit:]  # 保留最近的一段
+        text = "…（前面截断）\n" + text
+    return text
+
+
+def _node_catalog(conn, settings: Settings, subject_id: int, transcript: str) -> list[dict]:
+    leaves = store.rows(
+        conn,
+        """
+        SELECT id, slug, title, kind FROM node
+        WHERE subject_id = ? AND status = 'active' AND kind IN ('leaf','inbox')
+        ORDER BY path
+        """,
+        (subject_id,),
+    )
+    if len(leaves) <= MAX_NODES_IN_PROMPT:
+        return leaves
+
+    # 树太大时只喂候选：向量召回 + 章标题兜底
+    by_id = {int(n["id"]): n for n in leaves}
+    picked: dict[int, dict] = {}
+    for key, _distance in embed.search(conn, settings, transcript[:2000], k=80):
+        if key.startswith("node:"):
+            node_id = int(key.split(":", 1)[1])
+            if node_id in by_id:
+                picked[node_id] = by_id[node_id]
+    for node in store.rows(
+        conn,
+        "SELECT id, slug, title, kind FROM node WHERE subject_id = ? AND status='active' "
+        "AND kind IN ('chapter','section') ORDER BY path",
+        (subject_id,),
+    ):
+        picked[int(node["id"])] = node
+    return list(picked.values())[:MAX_NODES_IN_PROMPT]
+
+
+def _format_catalog(nodes: list[dict]) -> str:
+    lines = []
+    for node in nodes:
+        prefix = "" if node.get("kind") == "leaf" else f"[{node.get('kind')}] "
+        lines.append(f"- {node['slug']} | {prefix}{node['title']}")
+    return "\n".join(lines)
+
+
+# ── 校验与清洗 ────────────────────────────────────────────────────────
+
+
+def _validate(data: Any) -> None:
+    if not isinstance(data, dict):
+        raise ValueError("顶层必须是对象")
+    if "cards" not in data:
+        raise ValueError("缺少 cards 字段")
+    if not isinstance(data["cards"], list):
+        raise ValueError("cards 必须是数组")
+
+
+def _pick_layer(value: Any) -> str | None:
+    text = str(value or "").strip().lower()
+    if text in ("upper", "middle", "lower"):
+        return text
+    mapping = {
+        "上": "upper", "上层": "upper", "目标": "upper",
+        "中": "middle", "中层": "middle", "策略": "middle",
+        "下": "lower", "下层": "lower", "手法": "lower",
+    }
+    return mapping.get(str(value or "").strip())
+
+
+def _pick_tags(value: Any) -> list[str]:
+    tags = parse_tags(value)
+    kept = [t for t in tags if t in ALLOWED_TAGS]
+    return kept or tags[:3]
+
+
+def sanitize_card(raw: dict) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    card_type = str(raw.get("card_type") or "").strip().lower()
+    if card_type not in ("move", "understand"):
+        card_type = "move" if raw.get("trigger") else "understand"
+
+    title = clean_text(raw.get("title"), 200)
+    if not title:
+        return None
+
+    if card_type == "move":
+        trigger = clean_text(raw.get("trigger") or raw.get("trigger_text"), 500)
+        action = clean_text(raw.get("action"), 1000)
+        if not trigger or not action:
+            return None  # 没有触发的招式卡在闸门里没用，宁可不收
+        return {
+            "card_type": "move",
+            "title": title,
+            "trigger_text": trigger,
+            "action": action,
+            "product": clean_text(raw.get("product"), 800) or None,
+            "layer": _pick_layer(raw.get("layer")),
+            "failure": clean_text(raw.get("failure"), 800) or None,
+            "forces": clean_text(raw.get("forces"), 800) or None,
+            "resulting_context": clean_text(raw.get("resulting_context"), 800) or None,
+            "tags": _pick_tags(raw.get("tags")),
+            "source_kind": "self" if str(raw.get("source_kind")).lower() == "self" else "borrowed",
+            "node_slug": clean_text(raw.get("node_slug"), 120) or None,
+            "related_node_slugs": [
+                clean_text(s, 120) for s in (raw.get("related_node_slugs") or []) if clean_text(s, 120)
+            ][:8],
+        }
+
+    intuition = clean_text(raw.get("intuition"), 800)
+    lineage = clean_text(raw.get("lineage"), 800)
+    boundary = clean_text(raw.get("boundary"), 800)
+    if not (intuition or lineage or boundary):
+        return None
+    return {
+        "card_type": "understand",
+        "title": title,
+        "intuition": intuition or None,
+        "lineage": lineage or None,
+        "boundary": boundary or None,
+        "forces": clean_text(raw.get("forces"), 800) or None,
+        "resulting_context": clean_text(raw.get("resulting_context"), 800) or None,
+        "tags": _pick_tags(raw.get("tags")),
+        "source_kind": "self" if str(raw.get("source_kind")).lower() == "self" else "borrowed",
+        "node_slug": clean_text(raw.get("node_slug"), 120) or None,
+        "related_node_slugs": [
+            clean_text(s, 120) for s in (raw.get("related_node_slugs") or []) if clean_text(s, 120)
+        ][:8],
+    }
+
+
+# ── 主流程 ────────────────────────────────────────────────────────────
+
+
+def extract_from_turn(
+    conn,
+    settings: Settings,
+    session_id: int,
+    *,
+    messages: list[dict] | None = None,
+    force: bool = False,
+) -> dict:
+    session = store.get_session(conn, session_id)
+    if session is None:
+        raise ValueError(f"会话不存在：{session_id}")
+    subject_id = session.get("subject_id")
+    if subject_id is None:
+        raise ValueError("会话没有绑定学科，没法归类卡片")
+    subject = store.get_subject(conn, subject_id)
+
+    turn = messages if messages is not None else store.last_turn(conn, session_id)
+    transcript = format_transcript(turn)
+    if not transcript.strip():
+        return {"worth_recording": False, "reason": "这一轮没有内容", "cards": []}
+
+    catalog = _node_catalog(conn, settings, subject_id, transcript)
+    prompt = prompts.render(
+        "card_extract",
+        subject_name=subject["name"] if subject else "",
+        node_list=_format_catalog(catalog),
+        transcript=transcript,
+    )
+
+    data, result = complete_json(
+        "extract",
+        [{"role": "user", "content": prompt}],
+        settings,
+        validate=_validate,
+        max_tokens=4000,
+        temperature=0.2,
+        conn=conn,
+        session_id=session_id,
+    )
+
+    worth = bool(data.get("worth_recording"))
+    raw_cards = data.get("cards") or []
+    if not worth and not force:
+        return {"worth_recording": False, "reason": clean_text(data.get("reason"), 500), "cards": []}
+
+    inbox_id = store.inbox_node(conn, int(subject_id))
+    anchor_id = turn[-1]["id"] if turn else None
+
+    # 题目：瘦对象，供以后的测验与举一反三用
+    problem_raw = data.get("problem") or {}
+    problem_id = None
+    stem = clean_text(problem_raw.get("stem"), 1000)
+    if stem:
+        problem_node = _resolve_node(conn, int(subject_id), problem_raw.get("node_slug"), inbox_id)
+        problem_id = store.insert_problem(
+            conn,
+            {
+                "subject_id": subject_id,
+                "node_id": problem_node,
+                "session_id": session_id,
+                "anchor_message_id": anchor_id,
+                "stem": stem,
+                "stuck": clean_text(problem_raw.get("stuck"), 1000) or None,
+                "breakthrough": clean_text(problem_raw.get("breakthrough"), 1000) or None,
+                "origin": "session",
+            },
+        )
+
+    created: list[dict] = []
+    for raw in raw_cards[:3]:
+        card = sanitize_card(raw)
+        if card is None:
+            continue
+        node_slug = card.pop("node_slug", None)
+        related_slugs = card.pop("related_node_slugs", [])
+        card.update(
+            {
+                "subject_id": subject_id,
+                "status": "draft",
+                "session_id": session_id,
+                "message_id": anchor_id,
+                "problem_id": problem_id,
+                "model": result.model,
+            }
+        )
+        card_id = store.insert_card(conn, card)
+        primary_node = _resolve_node(conn, int(subject_id), node_slug, inbox_id)
+        store.link_card_node(conn, card_id, primary_node, role="primary", origin="ai")
+        for slug in related_slugs:
+            rel = store.node_by_slug(conn, int(subject_id), slug)
+            if rel is not None and int(rel["id"]) != primary_node:
+                store.link_card_node(conn, card_id, int(rel["id"]), role="related", origin="ai")
+        # 会话是证据：留一条没有评分的「接触」记录（不更新 S/D）
+        store.add_evidence(
+            conn,
+            "session_turn",
+            card_id=card_id,
+            session_id=session_id,
+            message_id=anchor_id,
+            grade=None,
+            grade_kind="none",
+            detail="抽卡来源",
+            source="ai",
+        )
+        conn.commit()
+        node = store.node_by_id(conn, primary_node)
+        created.append(
+            {
+                "id": card_id,
+                "title": card["title"],
+                "card_type": card["card_type"],
+                "node_id": primary_node,
+                "node_title": node["title"] if node else "",
+                "unclassified": bool(node and node["kind"] == "inbox"),
+            }
+        )
+
+    return {
+        "worth_recording": worth,
+        "reason": clean_text(data.get("reason"), 500),
+        "problem_id": problem_id,
+        "cards": created,
+        "model": result.model,
+    }
+
+
+def _resolve_node(conn, subject_id: int, slug: str | None, inbox_id: int) -> int:
+    if slug:
+        node = store.node_by_slug(conn, subject_id, slug)
+        if node is None:
+            node = store.find_node_by_alias(conn, subject_id, slug)
+        if node is not None:
+            return int(node["id"])
+    return inbox_id
+
+
+def confirm_card(conn, settings: Settings, card_id: int, *, status: str = "active") -> dict | None:
+    """一键确认记卡。转正后才会出现在树上、才参与检索。"""
+    card = store.get_card(conn, card_id)
+    if card is None:
+        return None
+    store.set_card_status(conn, card_id, status)
+    card = store.get_card(conn, card_id)
+    if card and status == "active":
+        embed.index_item(conn, settings, f"card:{card_id}", card_embedding_text(card))
+    return card
+
+
+def card_embedding_text(card: dict) -> str:
+    parts = [
+        card.get("title"),
+        card.get("trigger_text"),
+        card.get("action"),
+        card.get("product"),
+        card.get("failure"),
+        card.get("intuition"),
+        card.get("lineage"),
+        card.get("boundary"),
+    ]
+    return "\n".join(str(p) for p in parts if p)
+
+
+def card_with_nodes(conn, card_id: int) -> dict | None:
+    card = store.get_card(conn, card_id)
+    if card is None:
+        return None
+    card["nodes"] = store.card_nodes(conn, card_id)
+    return card
+
+
+def reindex_all_cards(conn, settings: Settings, subject_id: int | None = None) -> int:
+    sql = "SELECT * FROM card WHERE status = 'active'"
+    params: list[Any] = []
+    if subject_id is not None:
+        sql += " AND subject_id = ?"
+        params.append(subject_id)
+    count = 0
+    for card in store.rows(conn, sql, params):
+        card["tags"] = parse_tags(card.get("tags"))
+        if embed.index_item(conn, settings, f"card:{card['id']}", card_embedding_text(card)):
+            count += 1
+    return count
+

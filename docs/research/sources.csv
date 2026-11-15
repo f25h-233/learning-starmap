@@ -1,0 +1,7 @@
+sid,url,title,date,type,credibility,access,root,discovery_path,caveat
+01,https://github.com/CAHLR/OATutor,OATutor open-source adaptive tutoring system,2026-11-14,一手,5,full,own,GitHub API search|OATutor|en,-
+02,https://github.com/zijinz456/OpenTutor,OpenTutor local-first adaptive learning workspace,2026-11-13,一手,4,full,own,"GitHub API search|ai tutor self-hosted in:name,description|en",self-reported
+03,https://github.com/Li-Evan/Bloom,Bloom 2-sigma AI tutor,2026-11-13,一手,4,full,own,"GitHub API search|ai tutor self-hosted in:name,description|en",self-reported
+04,https://github.com/lii-lii321/Math_Tutor_RAG,MathMaster Edu 智能错题本,2026-11-03,一手,3,full,own,"GitHub API search|spaced repetition llm in:name,description|zh",self-reported
+05,https://arxiv.org/abs/2511.21037,LOOM personalized learning from daily LLM conversations,2025-11-26,学术,5,full,own,arXiv API|abs learner memory graph concept|en,-
+06,https://arxiv.org/abs/2506.20156,Irec just-in-time insight recall,2025-06-25,学术,5,full,own,arXiv API|abs spaced repetition knowledge graph|en,-

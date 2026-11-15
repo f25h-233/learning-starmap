@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}学习星图{% endblock %}</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="/chat?subject={{ subject.slug }}">学习星图</a>
+    <nav class="tabs">
+      <a class="tab {{ 'active' if view == 'chat' else '' }}" href="/chat?subject={{ subject.slug }}">聊天</a>
+      <a class="tab {{ 'active' if view == 'tree' else '' }}" href="/tree?subject={{ subject.slug }}">树</a>
+      <a class="tab {{ 'active' if view == 'cards' else '' }}" href="/cards?subject={{ subject.slug }}">卡库</a>
+      <a class="tab {{ 'active' if view == 'materials' else '' }}" href="/materials?subject={{ subject.slug }}">材料</a>
+      <a class="tab {{ 'active' if view == 'search' else '' }}" href="/search?subject={{ subject.slug }}">搜索</a>
+    </nav>
+    <form class="subject-switch" method="get"
+          action="/{{ view if view in ['tree','cards','materials','search'] else 'chat' }}">
+      <select name="subject" onchange="this.form.submit()" aria-label="切换学科">
+        {% for s in subjects %}
+        <option value="{{ s.slug }}" {{ 'selected' if s.slug == subject.slug else '' }}>{{ s.name }}</option>
+        {% endfor %}
+      </select>
+    </form>
+  </div>
+</header>
+
+<main class="page">
+  {% block body %}{% endblock %}
+</main>
+
+<script src="/static/app.js"></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

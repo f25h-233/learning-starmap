@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}搜索 · 学习星图{% endblock %}
+
+{% block body %}
+<section class="panel">
+  <div class="panel-head"><h2>搜索</h2></div>
+  <form class="inline-form" method="get" action="/search">
+    <input type="hidden" name="subject" value="{{ subject.slug }}">
+    <input type="search" name="q" value="{{ q }}" placeholder="搜知识点、卡片的触发与动作…" autofocus>
+    <button class="btn" type="submit">搜</button>
+  </form>
+  <p class="muted small">
+    两路检索融合：关键词（FTS5 trigram）+ 向量（{{ embed_status.model }}）。
+    {% if not embed_status.available %}当前向量路不可用，只有关键词路；两个字以下的词在 trigram 里查不到。{% endif %}
+  </p>
+
+  {% if q %}
+    <h3>知识点（{{ result.nodes | length }}）</h3>
+    {% if result.nodes %}
+      <ul class="plain-list">
+        {% for n in result.nodes %}
+        <li><a href="/node/{{ n.id }}">{{ n.title }}</a> <small class="muted">{{ n.slug }}</small></li>
+        {% endfor %}
+      </ul>
+    {% else %}<p class="muted small">没有命中。</p>{% endif %}
+
+    <h3>卡片（{{ result.cards | length }}）</h3>
+    {% if result.cards %}
+      {% for c in result.cards %}
+      <article class="card-item">
+        <div class="card-item-head">
+          <a href="/card/{{ c.id }}">{{ c.title }}</a>
+          <span class="chip">{{ '招式卡' if c.card_type == 'move' else '理解卡' }}</span>
+        </div>
+        {% if c.trigger_text %}<div class="field"><b>触发</b>{{ c.trigger_text }}</div>{% endif %}
+      </article>
+      {% endfor %}
+    {% else %}<p class="muted small">没有命中。</p>{% endif %}
+  {% endif %}
+</section>
+{% endblock %}

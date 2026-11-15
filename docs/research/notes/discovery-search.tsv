@@ -1,0 +1,81 @@
+query	repo	stars	license	pushed	desc
+ITS-开源	utkarshsrivastava/ParallelSparseMatrixFactorization	12	NONE	2016-01-25	Sparse Matrix Factorization (SMF) is a key component in many machine learning problems  and there exist a verity a appli
+ITS-开源	dungnotnull/AI-Machine-Learning-Deep-Learning-Tutor-agent-skill	4	NONE	2026-08-11	🧠 Research-validated, production-grade AI/ML/DL Intelligent Tutoring System harness. Grounded in 25+ peer-reviewed paper
+ITS-开源	atifanawaz/acesat-multiagent	1	NONE	2026-08-07	Multi-agent adaptive SAT tutoring system — a hierarchical Planner→Orchestrator→Specialist agent stack with Bayesian Know
+ITS-开源	vanroywang/Knowledge-Tracing-in-Intelligent-Tutoring-System	0	NONE	2022-03-04	A survey paper
+ITS-开源	VISHALSK03/EduPulse	0	NONE	2026-02-11	AI-powered adaptive tutoring system using Reinforcement Learning, Bayesian Knowledge Tracing, and Generative AI.
+ITS-开源	viktor1223/ed	0	NONE	2026-03-30	AI-assisted algebra tutoring system with misconception detection, Bayesian Knowledge Tracing, and adaptive instruction
+ITS-开源	meharbajaj1607/AI-Adaptive-Tutoring-System	0	NONE	2026-07-31	An AI-powered adaptive tutoring system that personalizes learning in Japanese and Physics using Bayesian Knowledge Traci
+ITS-开源	sohelshaik010327-creator/EduTutor	0	MIT	2026-09-07	EduTutor: An open-source AI-powered personalised learning system extending OATutor with Bayesian Knowledge Tracing, adap
+ITS-开源	natalialewis/sudoku-pro	0	NONE	2026-04-04	A full-stack intelligent tutoring system for Sudoku that models student mastery using Bayesian Knowledge Tracing. The sy
+ITS-开源	BohdanFL/getmind	0	MIT	2026-04-29	AI-powered Intelligent Tutoring System (ITS) based on "Make It Stick" principles. Features LLM-driven RAG, Socratic tuto
+间隔重复+LLM	artcc/freelingo	275	AGPL-3.0	2026-11-14	Open-source, self-hosted AI language learning platform with local or cloud LLMs, CEFR study plans, an AI tutor, voice co
+间隔重复+LLM	arturseo-geo/llm-knowledge-base	41	MIT	2026-04-06	A schema standard for LLM-compiled personal knowledge bases. AGENTS.md spec, templates, worked example, spaced repetitio
+间隔重复+LLM	zensation-ai/zenbrain	29	Apache-2.0	2026-11-08	Agent memory for LLM agents: 7 neuroscience-inspired layers (working, episodic, semantic, procedural) with FSRS-style sp
+间隔重复+LLM	lii-lii321/Math_Tutor_RAG	14	MIT	2026-11-03	📘 基于视觉大模型与 RAG 的智能错题本：AI 拍照录题 · 结构化解析 · 向量检索举一反三 · SM-2 间隔重复复习 | Vision-LLM powered wrong-question notebook with RAG & s
+间隔重复+LLM	Kaiji-Z/LookatStudy	13	MIT	2026-11-11	Turn any GitHub repo into a Duolingo-style course you'll actually finish — AI tutor with per-concept mastery (BKT), spac
+间隔重复+LLM	GrannyProgramming/remnote-flashcard-generator	9	NONE	2025-06-23	🧠 AI-powered flashcard generator for RemNote. Transform YAML content into optimized spaced repetition cards using LLM te
+间隔重复+LLM	d-wwei/learn-anything	9	MIT	2026-05-15	Universal AI learning skill — transforms any content into a structured, adaptive learning system with knowledge base, sp
+间隔重复+LLM	lfnovo/open-cognition	8	NONE	2026-04-10	An experiment for doing spaced repetition and active recall using LLMs
+间隔重复+LLM	blok-hamster/nmafc	5	NOASSERTION	2026-11-13	A biologically-inspired stateful memory system for LLM agents. NMAFC gives conversational AI the ability to remember, fo
+间隔重复+LLM	kabylesystem/tiwizi	4	NONE	2026-09-01	Learning Kabyle on verified human content only: 208,000 real sentences, a digitized dictionary, spaced repetition. No LL
+第二大脑/本地	khoj-ai/khoj	38126	AGPL-3.0	2026-08-02	Your AI second brain. Self-hostable. Get answers from the web or your docs. Build custom agents, schedule automations, d
+第二大脑/本地	swarmclawai/swarmvault	735	MIT	2026-06-30	The local-first LLM Wiki: open-source knowledge graph builder, RAG knowledge base, and agent memory store. Built on Andr
+第二大脑/本地	henrydaum/second-brain	685	MIT	2026-09-26	Second Brain is an agentic framework that acts as an operating system, using local file intelligence, workflow automatio
+第二大脑/本地	JetXu-LLM/DocMason	152	Apache-2.0	2026-11-14	DocMason is a repo-native agent that turns your complex office files into a local LLM knowledge base and your second bra
+第二大脑/本地	raold/second-brain	38	AGPL-3.0	2026-08-23	🧠 AI Second Brain — 100% Local Knowledge Management Private, self-hosted second brain. Store, search, and synthesize doc
+第二大脑/本地	DimitrisLianos/LLM_Wiki_SecondBrain	18	MIT	2026-04-17	Fully local LLM Wiki : Karpathy's knowledge base pattern with Gemma 4, Unsloth Dynamic, and TurboQuant KV cache. Zero de
+第二大脑/本地	mshtawythug/second-brain	17	MIT	2026-11-12	Local-first personal knowledge base CLI — hybrid FTS + pgvector search, a GraphRAG entity graph, and LLM enrichment over
+第二大脑/本地	JustMichael-80/Inbox-Ingestor	10	MIT	2026-08-13	Stop fighting broken PDF tool calls. This watches a folder and converts any PDF to clean Markdown in seconds — fully loc
+第二大脑/本地	Mycel-AI-notes/Mycel	8	AGPL-3.0	2026-10-03	Local-first Markdown knowledge base with a built-in AI second brain. Plain .md files, wikilinks, graph view, inline data
+第二大脑/本地	Aldeia-IT/anytype-llm-wiki	5	MIT	2026-11-08	A local-first, typed LLM wiki on Anytype — a second brain for humans and AI agents, over MCP.
+Obsidian间隔重复	st3v3nmw/obsidian-spaced-repetition	2619	MIT	2026-11-01	Fight the forgetting curve by reviewing flashcards & entire notes on Obsidian
+Obsidian间隔重复	bjsi/incremental-writing	209	MIT	2022-08-10	An incremental writing plugin for Obsidian where you add notes and blocks to prioritized queues and review them incremen
+Obsidian间隔重复	ctrlaltwill/LearnKit	183	MIT	2026-10-31	A native study system for your Obsidian vault. LearnKit turns notes into durable knowledge with flashcards, spaced repet
+Obsidian间隔重复	martin-jw/obsidian-recall	141	MIT	2024-03-21	A spaced repetition system for Obsidian!
+Obsidian间隔重复	linanwx/aosr	92	NOASSERTION	2026-10-14	Aosr is Another Obsidian plugin for Spaced Repetition.
+Obsidian间隔重复	pieralukasz/true-recall	67	MIT	2026-11-14	Native spaced repetition for Obsidian: AI-generated flashcards, FSRS v6 scheduling, image occlusion and retention analyt
+Obsidian间隔重复	prncc/obsidian-repeat-plugin	66	MIT	2026-01-06	Review notes using periodic or spaced repetition.
+Obsidian间隔重复	koljapluemer/obsidian-the-queue	44	NONE	2026-05-03	An Obsidian.md plugin randomly exposing you to your cards. Supports habits, to-dos, spaced repetition flashcards, iterat
+Obsidian间隔重复	FlorianWoelki/obsidian-better-recall	37	MIT	2026-10-11	A better spaced repetition and recall plugin for Obsidian inspired by Anki.
+Obsidian间隔重复	tankh99/learnie-plugin	36	GPL-3.0	2026-03-26	Learnie is an Obsidian plugin that helps to enhance your learning with active recall and spaced repetition.
+AI出卡	flashcards/flashcards.github.io	185	MIT	2026-02-28	An open, community-driven library of developer flashcards — powered by Flashcards.io. Contribute Markdown files and inst
+AI出卡	zijinz456/OpenTutor	175	MIT	2026-11-13	The first block-based adaptive learning workspace that runs locally. Upload any material → get AI-generated notes, quizz
+AI出卡	lucagrippa/md2anki	91	GPL-3.0	2025-04-25	md2anki is an open-source web app that uses AI to generate Anki flashcards from Markdown files, making it easier to turn
+AI出卡	pieralukasz/true-recall	67	MIT	2026-11-14	Native spaced repetition for Obsidian: AI-generated flashcards, FSRS v6 scheduling, image occlusion and retention analyt
+AI出卡	proyecto26/notebooklm-ai-plugin	66	MIT	2026-11-04	AI Agent plugin for Google NotebookLM (Claude, OpenClaw, etc) — generate slide decks, audio overviews, videos, mind maps
+AI出卡	alfredang/notebooklm-mcp	62	NONE	2026-01-26	Bridge Google NotebookLM with Claude via MCP. Full programmatic access to create notebooks, manage sources, and generate
+AI出卡	piazzatron/anki-smart-notes	40	GPL-3.0	2026-11-14	Anki add-on that uses AI to generate text, example sentences, TTS audio and images for any field on your existing flashc
+AI出卡	mvkro1/AI-Based-Study-Assistant	40	NONE	2025-02-07	An AI-powered study assistant that generates flashcards and quizzes.
+AI出卡	mkr-infinity/Revision-Master	33	NONE	2026-06-22	Revision Master - A smart, offline-first study app with AI-generated flashcards, mock tests, and a focus timer.
+AI出卡	NaEs25/studiamo	27	AGPL-3.0	2026-10-30	Turn YouTube videos, PDFs, and notes into AI-generated active-recall flashcards with spaced repetition, fact verificatio
+学习知识图谱	daiquanyu/AdaGCN_TKDE	25	NONE	2022-04-05	This paper studies the problem of cross-network node classification to overcome the insufficiency of labeled data in a s
+学习知识图谱	ChenJiaoyan/KG_Curation	13	NONE	2021-09-10	Studies on "Knowledge Graph Curation with Deep Learning and Semantic Reasoning"
+学习知识图谱	zjukg/Comprehensive-Study-over-Relational-Patterns	10	MIT	2023-08-31	[Paper][ISWC 2023] A Comprehensive Study on Knowledge Graph Embedding over Relational Patterns Based on Rule Learning
+学习知识图谱	mayankjndl/vidyamind	4	NONE	2026-03-10	🧠 AI-powered cognitive learning OS with knowledge graph diagnosis, Bayesian mastery tracking, spaced repetition study pl
+学习知识图谱	Nutricalboii/ScholarSync	3	NONE	2026-03-07	ScholarSync is an AI-native ecosystem breaking "Information Silos" via Google Gemini 1.5 Flash. Using a RAG pipeline, it
+学习知识图谱	gnaneshwar151120/Streamlit-Data-Auditor	3	NONE	2021-05-10	Data Auditor involves EDA(Exploratory Data Analysis), pyplot(Data Visualization), Model Builds(ML Algorithm). This Proje
+学习知识图谱	Vetronik/StudyGraph	2	NONE	2026-10-31	AI-powered learning platform that transforms study materials into structured knowledge
+学习知识图谱	psuijk/kite	2	NONE	2026-03-21	A personal learning system powered by Claude Code. Build a knowledge graph for any domain, track your skills through qui
+学习知识图谱	vrajshroff/Academic-Standards	2	NOASSERTION	2026-07-30	A production-ready, cleaned dataset of academic standards (Math, ELA, Science, Social Studies) mapped with learning comp
+学习知识图谱	maanas1234/Concept_Mapper	2	NONE	2026-04-06	Concept Mapper is an AI-powered web application that takes a topic you want to learn, asks you a few clarifying question
+OATutor	CAHLR/OATutor	280	MIT	2026-11-14	Open Source Intelligent Tutoring System w/ BKT (ReactJS and Firebase)
+OATutor	CAHLR/OATutor-Content	9	NONE	2026-11-13	
+OATutor	nn0nne/OATutor-wo-gamification	1	MIT	2025-11-21	
+OATutor	ayushmane247/AI-Tutor	1	MIT	2025-08-26	Build an Adaptive Tutor that dynamically adjusts problem difficulty based on real-time student performance and provides 
+OATutor	CAHLR/OATutor-Tooling	0	MIT	2026-11-07	
+OATutor	CAHLR/OATutorial	0	NONE	2023-07-06	
+OATutor	CAHLR/OATutor-Content-Staging	0	NONE	2026-11-14	Serves the built static files for the OATs content-staging branch.
+OATutor	dundraren/OATutor-Content-Swe	0	NONE	2024-08-26	
+OATutor	Stonesitter/OATutor_halu2	0	MIT	2026-10-05	test build repo for halu2 paper
+OATutor	Mankind-dvk/group_5	0	NONE	2025-06-06	OATutor
+AI导师	Li-Evan/Bloom	305	MIT	2026-11-13	Hire a private AI tutor for anything — it reads how you actually learn and teaches the next lesson just for you. Bloom's
+AI导师	artcc/freelingo	275	AGPL-3.0	2026-11-14	Open-source, self-hosted AI language learning platform with local or cloud LLMs, CEFR study plans, an AI tutor, voice co
+AI导师	zijinz456/OpenTutor	175	MIT	2026-11-13	The first block-based adaptive learning workspace that runs locally. Upload any material → get AI-generated notes, quizz
+AI导师	guillermoscript/lms-front	48	MIT	2026-11-02	Open-source multi-tenant LMS for creators and schools: sell courses on your own subdomain. Next.js 16 + React 19 + Supab
+AI导师	demetrius-edelin/tutor	8	MIT	2026-11-09	Self-hosted AI tutor (bring your own API key) that turns your books, online documentation, and YouTube videos into a cou
+AI导师	wiss84/thirtytutors	8	NOASSERTION	2026-09-13	A self-hosted Speech 2 Speech AI language tutor, with 30 unique 3D avatars\voices that talks back.
+AI导师	trickymind1324/codesphere	7	MIT	2026-08-31	Open-source technical assessment & coding practice platform — sandboxed multi-language code execution, AI tutor, and key
+AI导师	MehdiKoceir/English_tutor_speaking	6	NONE	2026-08-01	A free, unlimited English conversation practice app. Chat by text or voice with an AI tutor that corrects your mistakes 
+AI导师	wellofwisdom/wellofwisdom	5	AGPL-3.0	2026-10-09	An open-source, AI learning platform that turns any topic into a custom course. It teaches through thematic lenses, shap
+AI导师	AhmedJader/GenAiHackathon	4	NONE	2025-03-25	6 Self-Hosted Rag LLM Pipeline Agentic Tutor NextJS front-end, FastAPI + Python Backend Next.js, RAG pipeline, self-host

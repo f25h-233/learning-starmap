@@ -1,0 +1,88 @@
+# 冒烟测试用：mock provider，不联网、不用 key。
+# 配合 STARMAP_DATA_DIR 指到临时目录。
+
+[app]
+host = "127.0.0.1"
+port = 8765
+
+[providers.mock]
+kind = "mock"
+
+[providers.mock.responses]
+chat = "先把 x = 0 代进去看看是几比几。是 0/0，那就说明不能直接算——先判型。"
+
+tree = '''
+{
+  "subject_title": "高等数学",
+  "chapters": [
+    {
+      "title": "第二章 导数与微分",
+      "slug": "ch02-derivative",
+      "aliases": ["导数", "求导"],
+      "summary": "导数定义、求导法则与微分",
+      "sections": [
+        {
+          "title": "第二节 求导法则",
+          "slug": "rules",
+          "aliases": ["求导法则"],
+          "summary": "四则、复合、反函数求导",
+          "leaves": [
+            {
+              "title": "洛必达法则",
+              "slug": "lhopital",
+              "aliases": ["L'Hôpital", "洛必达"],
+              "summary": "0/0 与 ∞/∞ 型极限"
+            },
+            {
+              "title": "等价无穷小替换",
+              "slug": "equivalent-infinitesimal",
+              "aliases": ["等价无穷小"],
+              "summary": "乘除因子里可以替换"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+'''
+
+extract = '''
+{
+  "worth_recording": true,
+  "reason": "这轮从「直接代 0」被打碎，走到判型与前提检查",
+  "problem": {
+    "stem": "求 lim(x→0) (sin x)/x",
+    "stuck": "想直接把 0 代进去",
+    "breakthrough": "先判型是 0/0，再检查洛必达的三条前提",
+    "node_slug": "ch02-derivative.rules.lhopital"
+  },
+  "cards": [
+    {
+      "card_type": "move",
+      "title": "看到分子分母同时趋零，先判型再动手",
+      "trigger": "分子分母同时趋于零，而且两个都是可导函数",
+      "action": "先确认是 0/0 型；再检查三条前提：邻域内可导、分母导数不为零、导数之比的极限存在",
+      "product": "一个可以直接套洛必达的 0/0 型式子",
+      "layer": "lower",
+      "failure": "导数之比的极限不存在时，推不出原极限不存在，该换等价无穷小或泰勒",
+      "forces": "看到 0/0 就想直接套公式，而忽略前提条件",
+      "resulting_context": "进入「求导之后重新判型」的循环",
+      "tags": ["基础"],
+      "source_kind": "borrowed",
+      "node_slug": "ch02-derivative.rules.lhopital",
+      "related_node_slugs": ["ch02-derivative.rules.equivalent-infinitesimal"]
+    }
+  ]
+}
+'''
+
+[task_models]
+default = "mock:mock"
+chat = "mock:mock"
+tree = "mock:mock"
+extract = "mock:mock"
+grade = "mock:mock"
+
+[embed]
+enabled = false

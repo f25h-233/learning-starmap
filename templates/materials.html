@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}材料 · {{ subject.name }}{% endblock %}
+
+{% block body %}
+<div class="two-col">
+  <section class="panel">
+    <div class="panel-head">
+      <h2>材料</h2>
+      <div class="muted small">{{ materials | length }} 份</div>
+    </div>
+
+    <form class="stack-form" id="material-form" onsubmit="uploadMaterial(event, {{ subject.id }})">
+      <label>文件
+        <input type="file" name="file" accept=".pdf,.txt,.md,.markdown,.csv" required>
+      </label>
+      <label>类型
+        <select name="kind">
+          <option value="syllabus">课程大纲</option>
+          <option value="program">培养方案</option>
+          <option value="textbook">教材</option>
+          <option value="notes">自己的笔记</option>
+          <option value="course_index">网课目录</option>
+          <option value="other">其它</option>
+        </select>
+      </label>
+      <label>标题（可空，默认用文件名）
+        <input type="text" name="title" placeholder="例：高等数学（上）教学大纲">
+      </label>
+      <button class="btn primary" type="submit">上传</button>
+      <span class="hint" id="hint"></span>
+    </form>
+
+    <h3>已上传</h3>
+    {% if materials %}
+    <table class="table">
+      <thead><tr><th>标题</th><th>类型</th><th>状态</th><th>字符</th><th>时间</th></tr></thead>
+      <tbody>
+        {% for m in materials %}
+        <tr>
+          <td>{{ m.title }}</td>
+          <td>{{ m.kind }}</td>
+          <td class="{{ 'warn' if m.status != 'parsed' else '' }}">{{ m.status }}{% if m.parse_note %}<div class="muted small">{{ m.parse_note }}</div>{% endif %}</td>
+          <td>{{ m.text_chars or 0 }}</td>
+          <td class="muted small">{{ m.created_at[:16] | replace('T', ' ') }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="muted">还没有材料。</p>
+    {% endif %}
+  </section>
+
+  <aside class="panel narrow">
+    <h3>用材料生成树</h3>
+    <p class="muted small">材料的价值排序：培养方案 &gt; 课程大纲 &gt; 教材。培养方案是唯一自带先修关系的材料。</p>
+    {% if materials %}
+    <button class="btn" onclick="buildTree({{ subject.id }}, {{ materials | map(attribute='id') | list }}, false)">用全部材料生成</button>
+    <div class="hint" id="tree-hint"></div>
+    {% endif %}
+    <h3>换成粗骨架</h3>
+    <p class="muted small">材料没到手时先要一副能用的粗骨架，之后整棵替换（替换会按 slug 重挂卡片）。</p>
+    <button class="btn" onclick="buildTree({{ subject.id }}, [], false)">生成粗骨架</button>
+  </aside>
+</div>
+{% endblock %}

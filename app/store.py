@@ -1,0 +1,685 @@
+"""数据访问层：裸 SQL + 少量组装。
+
+分成两半看：
+  * 上面是「写」，全部走事务；
+  * 下面是「读」，返回 dict 列表，模板和 API 直接吃。
+业务判断不放在这里——这里只管数据库，放 services/ 去管规则。
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Iterable, Sequence
+
+from .db import insert, one, rows, scalar, utcnow
+from .textutil import make_slug, norm_alias, parse_tags
+
+# ══════════════════════════════════════════════════════════════════
+# 学科
+# ══════════════════════════════════════════════════════════════════
+
+
+def ensure_subject(conn, slug: str, name: str, description: str | None = None) -> int:
+    found = one(conn, "SELECT id FROM subject WHERE slug = ?", (slug,))
+    if found:
+        return int(found["id"])
+    with conn:
+        return insert(
+            conn,
+            "subject",
+            {"slug": slug, "name": name, "description": description, "created_at": utcnow()},
+        )
+
+
+def list_subjects(conn) -> list[dict]:
+    return rows(conn, "SELECT * FROM subject ORDER BY status = 'archived', id")
+
+
+def get_subject(conn, ref: int | str) -> dict | None:
+    if isinstance(ref, int) or str(ref).isdigit():
+        return one(conn, "SELECT * FROM subject WHERE id = ?", (int(ref),))
+    return one(conn, "SELECT * FROM subject WHERE slug = ?", (str(ref),))
+
+
+# ══════════════════════════════════════════════════════════════════
+# 节点
+# ══════════════════════════════════════════════════════════════════
+
+
+def _unique_slug(conn, subject_id: int, candidate: str) -> str:
+    base = candidate
+    n = 2
+    while one(conn, "SELECT id FROM node WHERE subject_id = ? AND slug = ?", (subject_id, candidate)):
+        candidate = f"{base}-{n}"
+        n += 1
+    return candidate
+
+
+def insert_node(
+    conn,
+    subject_id: int,
+    title: str,
+    *,
+    parent_id: int | None = None,
+    slug: str | None = None,
+    kind: str = "leaf",
+    summary: str | None = None,
+    sort_order: int | None = None,
+    origin: str = "skeleton",
+) -> int:
+    parent_path = ""
+    parent_slug = ""
+    depth = 0
+    if parent_id is not None:
+        parent = one(conn, "SELECT path, depth, slug FROM node WHERE id = ?", (parent_id,))
+        if parent is None:
+            raise ValueError(f"父节点不存在：{parent_id}")
+        parent_path = str(parent["path"])
+        parent_slug = str(parent["slug"])
+        depth = int(parent["depth"]) + 1
+
+    final_slug = _unique_slug(conn, subject_id, slug or make_slug(parent_slug, title))
+    if sort_order is None:
+        sort_order = int(
+            scalar(
+                conn,
+                "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM node WHERE subject_id = ? AND parent_id IS ?",
+                (subject_id, parent_id),
+                1,
+            )
+        )
+    now = utcnow()
+    node_id = insert(
+        conn,
+        "node",
+        {
+            "subject_id": subject_id,
+            "parent_id": parent_id,
+            "slug": final_slug,
+            "title": title,
+            "kind": kind,
+            "summary": summary,
+            "depth": depth,
+            "path": "",
+            "sort_order": sort_order,
+            "status": "active",
+            "origin": origin,
+            "created_at": now,
+            "updated_at": now,
+        },
+    )
+    conn.execute("UPDATE node SET path = ? WHERE id = ?", (f"{parent_path}{node_id}/", node_id))
+    return node_id
+
+
+def add_alias(conn, node_id: int, alias: str, lang: str | None = None) -> None:
+    norm = norm_alias(alias)
+    if not norm:
+        return
+    try:
+        conn.execute(
+            "INSERT OR IGNORE INTO node_alias(node_id, alias, norm, lang, created_at) VALUES (?,?,?,?,?)",
+            (node_id, alias.strip(), norm, lang, utcnow()),
+        )
+    except Exception:
+        pass
+
+
+def node_by_id(conn, node_id: int) -> dict | None:
+    return one(conn, "SELECT * FROM node WHERE id = ?", (node_id,))
+
+
+def node_by_slug(conn, subject_id: int, slug: str) -> dict | None:
+    return one(conn, "SELECT * FROM node WHERE subject_id = ? AND slug = ?", (subject_id, slug))
+
+
+def find_node_by_alias(conn, subject_id: int, text: str) -> dict | None:
+    norm = norm_alias(text)
+    if not norm:
+        return None
+    return one(
+        conn,
+        """
+        SELECT n.* FROM node_alias a JOIN node n ON n.id = a.node_id
+        WHERE n.subject_id = ? AND a.norm = ? AND n.status = 'active'
+        LIMIT 1
+        """,
+        (subject_id, norm),
+    )
+
+
+def node_aliases(conn, node_id: int) -> list[str]:
+    return [r["alias"] for r in rows(conn, "SELECT alias FROM node_alias WHERE node_id = ?", (node_id,))]
+
+
+def leaf_nodes(conn, subject_id: int) -> list[dict]:
+    return rows(
+        conn,
+        """
+        SELECT * FROM node
+        WHERE subject_id = ? AND status = 'active' AND kind IN ('leaf','inbox')
+        ORDER BY path
+        """,
+        (subject_id,),
+    )
+
+
+def node_children(conn, parent_id: int | None, subject_id: int) -> list[dict]:
+    return rows(
+        conn,
+        "SELECT * FROM node WHERE subject_id = ? AND parent_id IS ? AND status = 'active' "
+        "ORDER BY sort_order, id",
+        (subject_id, parent_id),
+    )
+
+
+def node_tree(conn, subject_id: int, include_retired: bool = False) -> list[dict]:
+    """把扁平节点拼成嵌套结构，给模板用。"""
+    sql = "SELECT * FROM node WHERE subject_id = ?"
+    params: list[Any] = [subject_id]
+    if not include_retired:
+        sql += " AND status = 'active'"
+    sql += " ORDER BY depth, sort_order, id"
+    items = rows(conn, sql, params)
+    nodes = {int(r["id"]): {**r, "children": []} for r in items}
+    roots: list[dict] = []
+    for item in items:
+        node = nodes[int(item["id"])]
+        parent_id = item["parent_id"]
+        if parent_id is not None and int(parent_id) in nodes:
+            nodes[int(parent_id)]["children"].append(node)
+        else:
+            roots.append(node)
+    return roots
+
+
+def node_ancestors(conn, node_id: int) -> list[dict]:
+    node = node_by_id(conn, node_id)
+    if node is None:
+        return []
+    ids = [int(p) for p in str(node["path"]).strip("/").split("/") if p]
+    if not ids:
+        return []
+    marks = ",".join("?" for _ in ids)
+    found = {int(r["id"]): r for r in rows(conn, f"SELECT * FROM node WHERE id IN ({marks})", ids)}
+    return [found[i] for i in ids if i in found]
+
+
+def node_card_counts(conn, subject_id: int, statuses: Sequence[str] = ("active",)) -> dict[int, int]:
+    if not statuses:
+        return {}
+    marks = ",".join("?" for _ in statuses)
+    result = rows(
+        conn,
+        f"""
+        SELECT cn.node_id AS node_id, COUNT(DISTINCT c.id) AS n
+        FROM card_node cn
+        JOIN card c  ON c.id = cn.card_id
+        JOIN node nd ON nd.id = cn.node_id
+        WHERE c.status IN ({marks}) AND nd.subject_id = ?
+        GROUP BY cn.node_id
+        """,
+        (*statuses, subject_id),
+    )
+    return {int(r["node_id"]): int(r["n"]) for r in result}
+
+
+def inbox_node(conn, subject_id: int) -> int:
+    """归类失败时的收件箱。宁可挂到「未归类」也不静默挂错知识点。"""
+    found = one(conn, "SELECT id FROM node WHERE subject_id = ? AND kind = 'inbox' LIMIT 1", (subject_id,))
+    if found:
+        return int(found["id"])
+    with conn:
+        return insert_node(
+            conn,
+            subject_id,
+            "未归类",
+            slug="inbox",
+            kind="inbox",
+            summary="抽卡时没能对上知识点的卡先放这里，回头手动归类。",
+            origin="inbox",
+        )
+
+
+# ══════════════════════════════════════════════════════════════════
+# 材料
+# ══════════════════════════════════════════════════════════════════
+
+
+def insert_material(conn, values: dict) -> int:
+    payload = {
+        "subject_id": values.get("subject_id"),
+        "kind": values.get("kind", "other"),
+        "title": values["title"],
+        "filename": values.get("filename"),
+        "mime": values.get("mime"),
+        "size_bytes": values.get("size_bytes"),
+        "sha256": values.get("sha256"),
+        "status": values.get("status", "pending"),
+        "parse_note": values.get("parse_note"),
+        "text_path": values.get("text_path"),
+        "text_chars": values.get("text_chars"),
+        "created_at": utcnow(),
+    }
+    with conn:
+        return insert(conn, "material", payload)
+
+
+def update_material(conn, material_id: int, values: dict) -> None:
+    if not values:
+        return
+    sets = ", ".join(f'"{k}" = ?' for k in values)
+    with conn:
+        conn.execute(f"UPDATE material SET {sets} WHERE id = ?", (*values.values(), material_id))
+
+
+def get_material(conn, material_id: int) -> dict | None:
+    return one(conn, "SELECT * FROM material WHERE id = ?", (material_id,))
+
+
+def list_materials(conn, subject_id: int | None = None) -> list[dict]:
+    if subject_id is None:
+        return rows(conn, "SELECT * FROM material ORDER BY created_at DESC")
+    return rows(
+        conn,
+        "SELECT * FROM material WHERE subject_id = ? ORDER BY created_at DESC",
+        (subject_id,),
+    )
+
+
+def materials_by_ids(conn, ids: Iterable[int]) -> list[dict]:
+    ids = [int(i) for i in ids]
+    if not ids:
+        return []
+    marks = ",".join("?" for _ in ids)
+    return rows(conn, f"SELECT * FROM material WHERE id IN ({marks})", ids)
+
+
+# ══════════════════════════════════════════════════════════════════
+# 会话与消息
+# ══════════════════════════════════════════════════════════════════
+
+
+def create_session(
+    conn,
+    subject_id: int | None,
+    *,
+    title: str | None = None,
+    source: str = "chat",
+    model: str | None = None,
+) -> int:
+    now = utcnow()
+    with conn:
+        return insert(
+            conn,
+            "session",
+            {
+                "subject_id": subject_id,
+                "title": title or "新会话",
+                "source": source,
+                "model": model,
+                "created_at": now,
+                "updated_at": now,
+            },
+        )
+
+
+def get_session(conn, session_id: int) -> dict | None:
+    return one(conn, "SELECT * FROM session WHERE id = ?", (session_id,))
+
+
+def list_sessions(conn, subject_id: int | None = None, limit: int = 100) -> list[dict]:
+    if subject_id is None:
+        return rows(conn, "SELECT * FROM session WHERE archived = 0 ORDER BY updated_at DESC LIMIT ?", (limit,))
+    return rows(
+        conn,
+        "SELECT * FROM session WHERE archived = 0 AND subject_id = ? ORDER BY updated_at DESC LIMIT ?",
+        (subject_id, limit),
+    )
+
+
+def add_message(
+    conn,
+    session_id: int,
+    role: str,
+    content: str,
+    *,
+    parts: list[dict] | None = None,
+    model: str | None = None,
+    tokens_in: int | None = None,
+    tokens_out: int | None = None,
+    meta: dict | None = None,
+) -> dict:
+    seq = int(scalar(conn, "SELECT COALESCE(MAX(seq), 0) + 1 FROM message WHERE session_id = ?", (session_id,), 1))
+    message_id = insert(
+        conn,
+        "message",
+        {
+            "session_id": session_id,
+            "seq": seq,
+            "role": role,
+            "content": content,
+            "parts_json": json.dumps(parts, ensure_ascii=False) if parts else None,
+            "model": model,
+            "tokens_in": tokens_in,
+            "tokens_out": tokens_out,
+            "meta_json": json.dumps(meta, ensure_ascii=False) if meta else None,
+            "created_at": utcnow(),
+        },
+    )
+    conn.execute("UPDATE session SET updated_at = ? WHERE id = ?", (utcnow(), session_id))
+    conn.commit()
+    return one(conn, "SELECT * FROM message WHERE id = ?", (message_id,))  # type: ignore[return-value]
+
+
+def list_messages(conn, session_id: int, limit: int | None = None) -> list[dict]:
+    sql = "SELECT * FROM message WHERE session_id = ? ORDER BY seq"
+    params: list[Any] = [session_id]
+    if limit:
+        sql += " DESC LIMIT ?"
+        params.append(limit)
+        result = rows(conn, sql, params)
+        return list(reversed(result))
+    return rows(conn, sql, params)
+
+
+def last_turn(conn, session_id: int) -> list[dict]:
+    """最后一段「用户问 + 助手答」，抽卡的最小输入。"""
+    messages = list_messages(conn, session_id)
+    if not messages:
+        return []
+    idx = None
+    for i in range(len(messages) - 1, -1, -1):
+        if messages[i]["role"] == "user":
+            idx = i
+            break
+    if idx is None:
+        return messages[-2:]
+    return messages[idx:]
+
+
+# ══════════════════════════════════════════════════════════════════
+# 题目
+# ══════════════════════════════════════════════════════════════════
+
+
+def insert_problem(conn, values: dict) -> int:
+    now = utcnow()
+    payload = {
+        "subject_id": values.get("subject_id"),
+        "node_id": values.get("node_id"),
+        "session_id": values.get("session_id"),
+        "anchor_message_id": values.get("anchor_message_id"),
+        "stem": values["stem"],
+        "stuck": values.get("stuck"),
+        "breakthrough": values.get("breakthrough"),
+        "origin": values.get("origin", "session"),
+        "image_path": values.get("image_path"),
+        "rating": float(values.get("rating", 1200)),
+        "created_at": now,
+        "updated_at": now,
+    }
+    with conn:
+        return insert(conn, "problem", payload)
+
+
+# ══════════════════════════════════════════════════════════════════
+# 卡
+# ══════════════════════════════════════════════════════════════════
+
+CARD_COLUMNS = (
+    "subject_id",
+    "card_type",
+    "title",
+    "trigger_text",
+    "action",
+    "product",
+    "layer",
+    "failure",
+    "intuition",
+    "lineage",
+    "boundary",
+    "forces",
+    "resulting_context",
+    "tags",
+    "source_kind",
+    "status",
+    "outcome",
+    "session_id",
+    "message_id",
+    "problem_id",
+    "model",
+)
+
+
+def insert_card(conn, values: dict) -> int:
+    payload: dict[str, Any] = {k: values.get(k) for k in CARD_COLUMNS if k in values}
+    payload["tags"] = json.dumps(parse_tags(values.get("tags")), ensure_ascii=False)
+    payload.setdefault("status", "draft")
+    payload.setdefault("source_kind", "borrowed")
+    now = utcnow()
+    payload["created_at"] = now
+    payload["updated_at"] = now
+    return insert(conn, "card", payload)
+
+
+def link_card_node(
+    conn, card_id: int, node_id: int, *, role: str = "primary", origin: str = "ai", confidence: float | None = None
+) -> None:
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO card_node(card_id, node_id, role, origin, confidence, created_at)
+        VALUES (?,?,?,?,?,?)
+        """,
+        (card_id, node_id, role, origin, confidence, utcnow()),
+    )
+
+
+def set_card_status(conn, card_id: int, status: str) -> None:
+    with conn:
+        conn.execute("UPDATE card SET status = ?, updated_at = ? WHERE id = ?", (status, utcnow(), card_id))
+
+
+def get_card(conn, card_id: int) -> dict | None:
+    card = one(conn, "SELECT * FROM card WHERE id = ?", (card_id,))
+    if card:
+        card["tags"] = parse_tags(card.get("tags"))
+    return card
+
+
+def card_nodes(conn, card_id: int) -> list[dict]:
+    return rows(
+        conn,
+        """
+        SELECT cn.role, cn.origin, n.* FROM card_node cn
+        JOIN node n ON n.id = cn.node_id
+        WHERE cn.card_id = ?
+        ORDER BY CASE cn.role WHEN 'primary' THEN 0 ELSE 1 END, n.path
+        """,
+        (card_id,),
+    )
+
+
+def node_cards(conn, node_id: int, statuses: Sequence[str] = ("active",)) -> list[dict]:
+    if not statuses:
+        return []
+    marks = ",".join("?" for _ in statuses)
+    result = rows(
+        conn,
+        f"""
+        SELECT c.*, cn.role FROM card_node cn
+        JOIN card c ON c.id = cn.card_id
+        WHERE cn.node_id = ? AND c.status IN ({marks})
+        ORDER BY CASE cn.role WHEN 'primary' THEN 0 ELSE 1 END, c.created_at DESC
+        """,
+        (node_id, *statuses),
+    )
+    for card in result:
+        card["tags"] = parse_tags(card.get("tags"))
+    return result
+
+
+def session_cards(conn, session_id: int, statuses: Sequence[str] = ("draft",)) -> list[dict]:
+    if not statuses:
+        return []
+    marks = ",".join("?" for _ in statuses)
+    result = rows(
+        conn,
+        f"SELECT * FROM card WHERE session_id = ? AND status IN ({marks}) ORDER BY created_at DESC",
+        (session_id, *statuses),
+    )
+    for card in result:
+        card["tags"] = parse_tags(card.get("tags"))
+    return result
+
+
+def list_cards(
+    conn,
+    *,
+    subject_id: int | None = None,
+    statuses: Sequence[str] = ("active",),
+    node_id: int | None = None,
+    limit: int = 200,
+) -> list[dict]:
+    clauses = []
+    params: list[Any] = []
+    if statuses:
+        clauses.append("c.status IN (" + ",".join("?" for _ in statuses) + ")")
+        params.extend(statuses)
+    if subject_id is not None:
+        clauses.append("c.subject_id = ?")
+        params.append(subject_id)
+    if node_id is not None:
+        clauses.append("c.id IN (SELECT card_id FROM card_node WHERE node_id = ?)")
+        params.append(node_id)
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    params.append(limit)
+    result = rows(conn, f"SELECT c.* FROM card c{where} ORDER BY c.created_at DESC LIMIT ?", params)
+    for card in result:
+        card["tags"] = parse_tags(card.get("tags"))
+    return result
+
+
+def update_card(conn, card_id: int, values: dict) -> None:
+    allowed = {k: v for k, v in values.items() if k in CARD_COLUMNS}
+    if "tags" in allowed:
+        allowed["tags"] = json.dumps(parse_tags(allowed["tags"]), ensure_ascii=False)
+    if not allowed:
+        return
+    allowed["updated_at"] = utcnow()
+    sets = ", ".join(f'"{k}" = ?' for k in allowed)
+    with conn:
+        conn.execute(f"UPDATE card SET {sets} WHERE id = ?", (*allowed.values(), card_id))
+
+
+# ══════════════════════════════════════════════════════════════════
+# 证据
+# ══════════════════════════════════════════════════════════════════
+
+
+def add_evidence(
+    conn,
+    kind: str,
+    *,
+    card_id: int | None = None,
+    problem_id: int | None = None,
+    session_id: int | None = None,
+    message_id: int | None = None,
+    grade: float | None = None,
+    grade_kind: str = "none",
+    detail: str | None = None,
+    source: str = "system",
+) -> int:
+    with conn:
+        return insert(
+            conn,
+            "evidence",
+            {
+                "kind": kind,
+                "card_id": card_id,
+                "problem_id": problem_id,
+                "session_id": session_id,
+                "message_id": message_id,
+                "grade": grade,
+                "grade_kind": grade_kind,
+                "detail": detail,
+                "source": source,
+                "created_at": utcnow(),
+            },
+        )
+
+
+# ══════════════════════════════════════════════════════════════════
+# 检索：关键词那一路（FTS5 trigram）
+# ══════════════════════════════════════════════════════════════════
+
+
+def _fts_query_match(text: str) -> str:
+    return '"' + (text or "").replace('"', '""') + '"'
+
+
+def fts_search_cards(conn, query: str, limit: int = 20) -> list[tuple[int, float]]:
+    if len((query or "").strip()) < 3:  # trigram 索引不到 3 字以下
+        return []
+    try:
+        result = conn.execute(
+            "SELECT rowid, bm25(card_fts) AS score FROM card_fts WHERE card_fts MATCH ? ORDER BY score LIMIT ?",
+            (_fts_query_match(query), limit),
+        ).fetchall()
+    except Exception:
+        return []
+    return [(int(r["rowid"]), float(r["score"])) for r in result]
+
+
+def fts_search_nodes(conn, query: str, limit: int = 20) -> list[tuple[int, float]]:
+    if len((query or "").strip()) < 3:
+        return []
+    try:
+        result = conn.execute(
+            "SELECT rowid, bm25(node_fts) AS score FROM node_fts WHERE node_fts MATCH ? ORDER BY score LIMIT ?",
+            (_fts_query_match(query), limit),
+        ).fetchall()
+    except Exception:
+        return []
+    return [(int(r["rowid"]), float(r["score"])) for r in result]
+
+
+# ══════════════════════════════════════════════════════════════════
+# 杂项
+# ══════════════════════════════════════════════════════════════════
+
+
+def get_config(conn, key: str, default: str | None = None) -> str | None:
+    row = one(conn, "SELECT value FROM app_config WHERE key = ?", (key,))
+    return row["value"] if row else default
+
+
+def set_config(conn, key: str, value: str) -> None:
+    with conn:
+        conn.execute(
+            "INSERT INTO app_config(key, value, updated_at) VALUES (?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            (key, value, utcnow()),
+        )
+
+
+def subject_stats(conn, subject_id: int) -> dict:
+    return {
+        "nodes": int(scalar(conn, "SELECT COUNT(*) FROM node WHERE subject_id = ? AND status = 'active'", (subject_id,), 0)),
+        "leaves": int(
+            scalar(
+                conn,
+                "SELECT COUNT(*) FROM node WHERE subject_id = ? AND status = 'active' AND kind IN ('leaf','inbox')",
+                (subject_id,),
+                0,
+            )
+        ),
+        "cards": int(
+            scalar(conn, "SELECT COUNT(*) FROM card WHERE subject_id = ? AND status = 'active'", (subject_id,), 0)
+        ),
+        "drafts": int(
+            scalar(conn, "SELECT COUNT(*) FROM card WHERE subject_id = ? AND status = 'draft'", (subject_id,), 0)
+        ),
+        "sessions": int(scalar(conn, "SELECT COUNT(*) FROM session WHERE subject_id = ?", (subject_id,), 0)),
+        "materials": int(scalar(conn, "SELECT COUNT(*) FROM material WHERE subject_id = ?", (subject_id,), 0)),
+    }

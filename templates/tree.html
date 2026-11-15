@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}知识树 · {{ subject.name }}{% endblock %}
+
+{% macro render_nodes(nodes, counts) %}
+<ul class="tree">
+  {% for n in nodes %}
+  <li class="node-item kind-{{ n.kind }}">
+    <a class="node-link" href="/node/{{ n.id }}">
+      <span class="node-title">{{ n.title }}</span>
+      <span class="node-kind">{{ {'chapter': '章', 'section': '节', 'leaf': '点', 'inbox': '收件箱'}.get(n.kind, n.kind) }}</span>
+      {% if counts.get(n.id) %}<span class="badge">{{ counts[n.id] }}</span>{% endif %}
+    </a>
+    {% if n.children %}{{ render_nodes(n.children, counts) }}{% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% endmacro %}
+
+{% block body %}
+<div class="two-col">
+  <section class="panel">
+    <div class="panel-head">
+      <h2>{{ subject.name }} · 知识树</h2>
+      <div class="muted small">{{ stats.nodes }} 个节点 / {{ stats.leaves }} 个叶子 / {{ stats.cards }} 张卡</div>
+    </div>
+
+    {% if tree %}
+      {{ render_nodes(tree, counts) }}
+    {% else %}
+      <div class="empty">
+        <p>还没有树。</p>
+        <p class="muted">先去「材料」上传一份大纲，或者直接让模型按通用结构生成一副粗骨架——材料到了可以整棵替换。</p>
+        <button class="btn primary" onclick="buildTree({{ subject.id }}, [], false)">生成粗骨架</button>
+        <span class="hint" id="hint"></span>
+      </div>
+    {% endif %}
+  </section>
+
+  <aside class="panel narrow">
+    <h3>材料</h3>
+    {% if materials %}
+      <ul class="plain-list">
+        {% for m in materials %}
+        <li>
+          <span>{{ m.title }}</span>
+          <small class="muted">{{ m.kind }} · {{ m.status }}{% if m.text_chars %} · {{ m.text_chars }} 字{% endif %}</small>
+        </li>
+        {% endfor %}
+      </ul>
+      <button class="btn" onclick="buildTree({{ subject.id }}, {{ materials | map(attribute='id') | list }}, false)">用全部材料生成树</button>
+      <p class="muted small">已有树时再加一棵会并存。要整棵替换请用接口 /api/tree/build 的 replace=true（替换前会按 slug 重挂卡片，对不上的列出来等你确认）。</p>
+    {% else %}
+      <p class="muted small">还没有材料。树的质量几乎完全由材料决定——培养方案 &gt; 课程大纲 &gt; 教材。</p>
+      <a class="btn" href="/materials?subject={{ subject.slug }}">去上传</a>
+    {% endif %}
+    <div class="hint" id="hint"></div>
+  </aside>
+</div>
+{% endblock %}

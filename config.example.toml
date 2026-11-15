@@ -1,0 +1,58 @@
+# 学习星图 · 配置示例
+#
+# 用法：把本文件复制成 config.local.toml，改成你自己的 provider 与 key。
+# config.toml 与 config.local.toml 都会读，后者覆盖前者；config.local.toml 已 gitignore。
+#
+# 三条设计约束（设计文档 §5）：
+#   1. 模型名是配置项，代码里不写死任何模型；
+#   2. 每个任务可以挂一串候选模型，主模型失败时按序退下一个；
+#   3. 按任务分流：聊天 / 生成树 / 抽卡 / 判分 / 视觉 可以用不同的模型。
+
+[app]
+host = "127.0.0.1"      # 想用手机访问就改成 0.0.0.0（注意只在局域网里）
+port = 8765
+data_dir = "data"       # 数据库、材料、图片都放这里
+
+# ── provider ─────────────────────────────────────────────────────────
+# kind = "openai" 表示 OpenAI 兼容的 /chat/completions 接口。
+# api_key / api_key_env / api_key_file 三选一。
+
+[providers.deepseek]
+kind = "openai"
+base_url = "https://api.deepseek.com/v1"
+api_key_env = "DEEPSEEK_API_KEY"
+
+[providers.siliconflow]
+kind = "openai"
+base_url = "https://api.siliconflow.cn/v1"
+api_key_file = "~/.config/siliconflow.key"
+
+# 本机代理（CLIProxyAPI / one-api 之类）也可以当 provider，只要它是 OpenAI 兼容的
+[providers.local]
+kind = "openai"
+base_url = "http://127.0.0.1:8318/v1"
+api_key = "your-local-key"
+
+# 离线假数据，只用于跑测试，不要在日常使用
+[providers.mock]
+kind = "mock"
+
+# ── 任务 → 模型 ──────────────────────────────────────────────────────
+# 写成 provider:model。数组表示主 + 备，按序退。
+
+[task_models]
+default = "deepseek:deepseek-chat"
+chat    = ["deepseek:deepseek-chat", "siliconflow:deepseek-ai/DeepSeek-V4.1-Flash"]
+tree    = ["deepseek:deepseek-chat"]
+extract = ["deepseek:deepseek-chat"]
+grade   = ["deepseek:deepseek-chat"]
+vision  = ["siliconflow:Qwen/Qwen3-VL-30B-A3B-Instruct"]
+
+# ── 本地嵌入 ─────────────────────────────────────────────────────────
+# 嵌入必须本地跑。没装 Ollama 也能用——检索会自动退化成 FTS5 关键词路。
+# 换模型必须重建全部向量（向量表和模型名绑定，混用不会报错，只会让相似度变成垃圾）。
+
+[embed]
+enabled = true
+base_url = "http://127.0.0.1:11434"
+model = "qwen3-embedding:0.6b"

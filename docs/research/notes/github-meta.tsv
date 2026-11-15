@@ -1,0 +1,41 @@
+repo	stars	license	pushed	archived	lang	open_issues	desc
+open-webui/open-webui	158636	NOASSERTION	2026-11-14	False	Svelte	337	User-friendly AI Interface (Supports Ollama, OpenAI API, ...)
+LibreChat-AI/LibreChat	47123	MIT	2026-11-14	False	TypeScript	1093	Enhanced ChatGPT Clone: Features Agents, MCP, Skills, DeepSeek, Anthropic, AWS, OpenAI, Responses API, Azure, Groq, o1, 
+lobehub/lobehub	85527	NOASSERTION	2026-11-14	False	TypeScript	1343	🤯 LobeHub - Super-Agents on Your Team. Add super-agents to the chats your team already uses.They take on work by themsel
+CherryHQ/cherry-studio	53513	AGPL-3.0	2026-11-14	False	TypeScript	2738	Your AI workspace for models, agents, and productivity.
+khoj-ai/khoj	38126	AGPL-3.0	2026-08-02	False	Python	170	Your AI second brain. Self-hostable. Get answers from the web or your docs. Build custom agents, schedule automations, d
+Mintplex-Labs/anything-llm	68276	MIT	2026-11-13	False	JavaScript	339	Stop renting your intelligence. Own it with AnythingLLM. Everything you need for a powerful local-first agent experience
+reorproject/reor	8532	AGPL-3.0	2025-05-13	True	JavaScript	127	Private & local AI personal knowledge management app for high entropy people.
+microsoft/graphrag	36646	MIT	2026-11-09	False	Python	66	A modular graph-based Retrieval-Augmented Generation (RAG) system
+HKUDS/LightRAG	40693	MIT	2026-11-14	False	Python	402	[EMNLP2025] LightRAG: Simple and Fast Retrieval-Augmented Generation
+nilbuild/developer-roadmap	371995	NOASSERTION	2026-11-13	False	TypeScript	0	Interactive roadmaps, guides and other educational content to help developers grow in their careers.
+gendotnew/ai	16870	NONE	2026-08-15	False	TypeScript	1	
+opendatalab/MinerU	83671	NOASSERTION	2026-11-13	False	Python	10	Transforms complex documents like PDFs and Office docs into LLM-ready markdown/JSON for your Agentic workflows.
+docling-project/docling	70574	MIT	2026-11-14	False	Python	1021	Get your documents ready for gen AI
+PaddlePaddle/PaddleOCR	92698	Apache-2.0	2026-09-16	False	Python	265	Turn any PDF or image document into structured data for your AI. A powerful, lightweight OCR toolkit that bridges the ga
+datalab-to/marker	40910	Apache-2.0	2026-11-14	False	Python	81	Convert PDF to markdown + JSON quickly with high accuracy
+breezedeus/Pix2Text	3286	MIT	2026-08-23	False	Jupyter Notebook	43	An Open-Source Python3 tool with SMALL models for recognizing layouts, tables, math formulas (LaTeX), and text in images
+qdrant/fastembed	3294	Apache-2.0	2026-11-13	False	Python	121	Fast, Accurate, Lightweight Python library to make State of the Art Embedding
+MinishLab/model2vec	2281	MIT	2026-11-11	False	Python	0	Fast State-of-the-Art Static Embeddings
+asg017/sqlite-vec	8262	Apache-2.0	2026-05-18	False	C	250	A vector search SQLite extension that runs anywhere!
+FlagOpen/FlagEmbedding	12321	MIT	2026-10-27	False	Python	942	Retrieval and Retrieval-augmented LLMs
+aurelio-labs/semantic-router	4033	MIT	2026-11-09	False	Python	101	Superfast AI decision making and intelligent processing of multi-modal data.
+cosmosgl/graph	1308	MIT	2026-11-13	False	TypeScript	10	GPU-accelerated force graph layout and rendering
+jacomyal/sigma.js	12240	MIT	2026-11-10	False	TypeScript	2	A JavaScript library aimed at visualizing graphs of thousands of nodes and edges
+cytoscape/cytoscape.js	11289	MIT	2026-11-10	False	JavaScript	26	Graph theory (network) library for visualisation and analysis
+vasturiano/react-force-graph	3364	MIT	2026-09-29	False	HTML	218	React component for 2D, 3D, VR and AR force directed graphs
+open-spaced-repetition/fsrs4anki	4135	MIT	2026-08-14	False	Jupyter Notebook	8	A modern Anki custom scheduling based on Free Spaced Repetition Scheduler algorithm
+CAHLR/pyBKT	292	MIT	2026-11-02	False	C++	67	Python implementation of Bayesian Knowledge Tracing and extensions
+pykt-team/pykt-toolkit	461	MIT	2026-10-18	False	Python	54	pyKT: A Python Library to Benchmark Deep Learning based Knowledge Tracing Models
+huggingface/Math-Verify	1204	Apache-2.0	2026-01-10	False	Python	30	
+UKGovernmentBEIS/inspect_ai	3247	MIT	2026-11-14	False	Python	519	Inspect: A framework for large language model evaluations
+anthropics/skills	194465	NONE	2026-11-14	False	Python	1540	Public repository for Agent Skills
+mem0ai/mem0	68953	Apache-2.0	2026-11-06	False	Python	945	The Memory Layer for AI Agents - Drop-in memory infrastructure for AI agents and apps. Context that persists. Built for 
+getzep/graphiti	32807	Apache-2.0	2026-11-14	False	Python	562	Build Real-Time Knowledge Graphs for AI Agents
+agiresearch/A-mem	1215	MIT	2025-12-12	False	Python	22	A-MEM: Agentic Memory for LLM Agents
+567-labs/instructor	14113	MIT	2026-11-14	False	Python	72	structured outputs for llms 
+stanfordnlp/dspy	39051	MIT	2026-11-13	False	Python	782	DSPy: The framework for programming—not prompting—language models
+ankitects/anki	32796	NOASSERTION	2026-11-14	False	Rust	604	Anki is a smart spaced repetition flashcard program
+logseq/logseq	45588	AGPL-3.0	2026-11-14	False	Clojure	1025	A privacy-first, open-source platform for knowledge management and collaboration. Download link:  http://github.com/logs
+crossfilter/crossfilter	1761	NOASSERTION	2023-07-19	False	JavaScript	29	Fast n-dimensional filtering and grouping of records.
+vega/vega-lite	5556	BSD-3-Clause	2026-11-13	False	TypeScript	827	A concise grammar of interactive graphics, built on Vega.

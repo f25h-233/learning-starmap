@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block title %}{{ node.title }} · 学习星图{% endblock %}
+
+{% block body %}
+<div class="two-col">
+  <section class="panel">
+    <nav class="breadcrumb">
+      {% for a in breadcrumb %}
+        <a href="/node/{{ a.id }}">{{ a.title }}</a>{% if not loop.last %}<span>/</span>{% endif %}
+      {% endfor %}
+    </nav>
+
+    <div class="panel-head">
+      <h2>{{ node.title }}</h2>
+      <span class="chip">{{ {'chapter': '章', 'section': '节', 'leaf': '知识点', 'inbox': '收件箱'}.get(node.kind, node.kind) }}</span>
+    </div>
+    {% if node.summary %}<p class="summary">{{ node.summary }}</p>{% endif %}
+    <div class="slug">slug: <code>{{ node.slug }}</code></div>
+    {% if aliases %}
+    <div class="aliases">别名：{% for a in aliases %}<span class="chip">{{ a }}</span>{% endfor %}</div>
+    {% endif %}
+
+    {% if children %}
+    <h3>下级</h3>
+    <ul class="plain-list">
+      {% for c in children %}
+      <li><a href="/node/{{ c.id }}">{{ c.title }}</a> <small class="muted">{{ c.kind }}</small></li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+
+    <h3>挂在这里的卡（{{ cards | length }}）</h3>
+    {% if cards %}
+      {% for c in cards %}
+      <article class="card-item">
+        <div class="card-item-head">
+          <a href="/card/{{ c.id }}">{{ c.title }}</a>
+          <span class="chip">{{ '招式卡' if c.card_type == 'move' else '理解卡' }}</span>
+          {% if c.source_kind == 'self' %}<span class="chip self">自己拿下</span>{% else %}<span class="chip">借外物</span>{% endif %}
+        </div>
+        {% if c.trigger_text %}<div class="field"><b>触发</b>{{ c.trigger_text }}</div>{% endif %}
+        {% if c.action %}<div class="field"><b>动作</b>{{ c.action }}</div>{% endif %}
+        {% if c.product %}<div class="field"><b>产物</b>{{ c.product }}</div>{% endif %}
+        {% if c.failure %}<div class="field"><b>失效</b>{{ c.failure }}</div>{% endif %}
+        {% if c.intuition %}<div class="field"><b>直觉</b>{{ c.intuition }}</div>{% endif %}
+      </article>
+      {% endfor %}
+    {% else %}
+      <p class="muted">这个知识点下面还没有卡。卡只能从真实学习里长出来——去聊天。</p>
+    {% endif %}
+  </section>
+
+  <aside class="panel narrow">
+    {% if drafts %}
+    <h3>待确认（{{ drafts | length }}）</h3>
+    {% for c in drafts %}
+    <div class="draft-card">
+      <div class="draft-title">{{ c.title }}</div>
+      <div class="draft-actions">
+        <button class="btn btn-small primary" onclick="confirmCard({{ c.id }})">记下</button>
+        <a class="btn btn-small" href="/card/{{ c.id }}">看看</a>
+      </div>
+    </div>
+    {% endfor %}
+    {% else %}
+    <p class="muted small">没有待确认的卡。</p>
+    {% endif %}
+  </aside>
+</div>
+{% endblock %}

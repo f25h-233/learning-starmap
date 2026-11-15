@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}卡库 · {{ subject.name }}{% endblock %}
+
+{% block body %}
+<section class="panel">
+  <div class="panel-head">
+    <h2>卡库</h2>
+    <div class="muted small">{{ cards | length }} 张</div>
+  </div>
+
+  <form class="inline-form" method="get" action="/cards">
+    <input type="hidden" name="subject" value="{{ subject.slug }}">
+    <input type="search" name="q" value="{{ q }}" placeholder="搜标题 / 触发 / 动作…">
+    <select name="status">
+      <option value="active" {{ 'selected' if status == 'active' else '' }}>已确认</option>
+      <option value="draft" {{ 'selected' if status == 'draft' else '' }}>待确认</option>
+      <option value="all" {{ 'selected' if status == 'all' else '' }}>全部</option>
+    </select>
+    <button class="btn" type="submit">搜</button>
+  </form>
+
+  {% if cards %}
+    {% for c in cards %}
+    <article class="card-item">
+      <div class="card-item-head">
+        <a href="/card/{{ c.id }}">{{ c.title }}</a>
+        <span class="chip">{{ '招式卡' if c.card_type == 'move' else '理解卡' }}</span>
+        <span class="chip">{{ {'upper': '上层', 'middle': '中层', 'lower': '下层'}.get(c.layer, '') }}</span>
+        {% if c.status == 'draft' %}<span class="chip warn">待确认</span>{% endif %}
+        {% if c.source_kind == 'self' %}<span class="chip self">自己拿下</span>{% endif %}
+        {% for t in c.tags %}<span class="chip ghost">{{ t }}</span>{% endfor %}
+      </div>
+      {% if c.trigger_text %}<div class="field"><b>触发</b>{{ c.trigger_text }}</div>{% endif %}
+      {% if c.action %}<div class="field"><b>动作</b>{{ c.action }}</div>{% endif %}
+      {% if c.intuition %}<div class="field"><b>直觉</b>{{ c.intuition }}</div>{% endif %}
+      {% if c.status == 'draft' %}
+      <div class="draft-actions">
+        <button class="btn btn-small primary" onclick="confirmCard({{ c.id }})">记下</button>
+        <button class="btn btn-small ghost" onclick="discardCard({{ c.id }})">丢弃</button>
+      </div>
+      {% endif %}
+    </article>
+    {% endfor %}
+  {% else %}
+    <p class="muted">还没有卡。卡不是生成出来的——去聊天，聊着聊着会自己长出来。</p>
+  {% endif %}
+</section>
+{% endblock %}

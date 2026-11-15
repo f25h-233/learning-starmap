@@ -1,0 +1,114 @@
+# 学习星图 learning-starmap
+
+本机运行的学习工具：**宏观知识树一次性生成，元知识卡只从真实学习过程里长出来。**
+
+## 现在能干什么
+
+第一版的验收标准是一条**垂直切片**，已经跑通（mock 测试 + 真模型端到端）：
+
+> 上传一段材料 → 出知识树 → 聊一轮 → 从对话里抽出一张卡 → 这张卡挂到树上某个节点、并且看得见
+
+```
+材料（大纲/PDF/文本）  →  知识树（章 / 节 / 知识点，slug 稳定）
+                              ↕
+     聊天（BYOK）  →  每轮结束 AI 判断值不值得记  →  抽成草稿卡  →  你点「记下」才转正
+```
+
+还没做（按设计文档 §14 划在第一版之外）：闸门、测验与判分、衰减、导出三态、旧会话批量导入。
+schema 已经给它们留好位置，不用改表。
+
+## 怎么跑
+
+```bash
+cd D:\github\free_workspace\learning-starmap
+.venv\Scripts\python.exe run.py
+```
+
+浏览器打开 <http://127.0.0.1:8765>。
+
+第一次跑会自动建库、建两个学科（高等数学 / Python）。数据都在 `data/`：
+
+```
+data/
+  starmap.db          一个 SQLite 文件，备份就是复制它
+  materials/          上传的原始文件 + 解析出的纯文本
+  images/             聊天里的图片
+```
+
+## 配置
+
+密钥和模型都在 `config.local.toml`（已 gitignore）。三个概念：
+
+```toml
+[providers.siliconflow]      # 一家 API：OpenAI 兼容的 base_url + key
+kind = "openai"
+base_url = "https://api.siliconflow.cn/v1"
+api_key_file = "C:/Users/qwe13/.claude/toolkit/.cache/siliconflow.key"
+
+[task_models]                # 任务 → 模型；可以写成数组，主模型挂了按序退下一个
+chat    = ["siliconflow:deepseek-ai/DeepSeek-V4.1-Flash"]
+tree    = ["siliconflow:deepseek-ai/DeepSeek-V4.1-Flash"]
+extract = ["siliconflow:deepseek-ai/DeepSeek-V4.1-Flash"]
+vision  = ["siliconflow:Qwen/Qwen3-VL-30B-A3B-Instruct"]
+
+[embed]                      # 嵌入只在本地跑
+model = "qwen3-embedding:0.6b"
+```
+
+要换厂商就加一个 `[providers.xxx]`，然后把 `[task_models]` 指过去。代码里没有任何模型字面量。
+
+## 嵌入（可选）
+
+嵌入服务没装也能用——检索会自动退化成 FTS5 关键词路，不会报错。
+
+装法：
+
+```bash
+# 装 Ollama 后
+ollama pull qwen3-embedding:0.6b
+```
+
+装好重启服务，`/api/health` 里 `embed.available` 会变 `true`，检索自动变成
+关键词 + 向量两路 RRF 融合。
+
+**换嵌入模型必须重建全部向量**：向量表和模型名 + 维度绑死，混用两个模型的向量不会报错，
+只会让相似度静默变成垃圾。
+
+## 目录
+
+```
+app/
+  main.py            FastAPI 页面 + JSON API
+  config.py          provider / 任务路由 / 降级
+  db.py              连接、迁移、时间
+  store.py           裸 SQL 数据访问
+  llm.py             OpenAI 兼容调用 + JSON 修复重试
+  embed.py           Ollama 嵌入 + sqlite-vec
+  prompts/           提示词（.md，可直接改）
+  migrations/        0001 结构 / 0002 检索
+  services/          materials / tree / chat / cards / search
+templates/ static/   服务端渲染的页面
+tests/
+  smoke_slice.py     垂直切片冒烟（mock，不联网不花钱）
+  live_slice.py      同一条线用真模型跑一遍（会花一点点钱）
+docs/superpowers/specs/
+  2026-11-15-learning-starmap-design.md   设计文档
+  2026-11-15-schema.md                    字段级数据模型
+```
+
+## 测试
+
+```bash
+.venv\Scripts\python.exe tests\smoke_slice.py   # mock，几秒
+.venv\Scripts\python.exe tests\live_slice.py    # 真模型，几十秒，花几分钱
+```
+
+## 已知的坑 / 现状
+
+* **嵌入目前是关的**：本机没装 Ollama，检索只有关键词路。`trigram` 索引不到两个字以下的词。
+* **树的粒度**：用一份 456 字的大纲实测，模型生成了 42 个叶子——比大纲条目多。
+  提示词里写了「材料只到大纲粒度就只给到章/节」，模型还是会往下拆。后续要么收紧提示词，
+  要么接受「粗骨架本来就是占位的」。
+* **对话框只渲染纯文本**：LaTeX 原样显示，还没接 KaTeX。
+* **抽卡是同步的**：聊完一轮要等第二次模型调用结束才返回。以后改后台任务。
+* **闸门没有**：卡库还小，第二个月再说（设计文档 §9 末）。

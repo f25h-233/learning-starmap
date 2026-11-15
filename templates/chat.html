@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% block title %}{{ session.title or '会话' }} · 学习星图{% endblock %}
+
+{% block body %}
+<div class="chat-layout">
+  <aside class="sidebar">
+    <div class="sidebar-head">
+      <span>会话</span>
+      <button class="btn btn-small" onclick="newSession({{ subject.id }}, '{{ subject.slug }}')">新建</button>
+    </div>
+    <ul class="session-list">
+      {% for s in sessions %}
+      <li>
+        <a class="{{ 'active' if s.id == session.id else '' }}"
+           href="/chat?subject={{ subject.slug }}&session_id={{ s.id }}">
+          <span class="session-title">{{ s.title or '未命名' }}</span>
+          <small>{{ s.updated_at[:16] | replace('T', ' ') }}</small>
+        </a>
+      </li>
+      {% endfor %}
+    </ul>
+    <div class="sidebar-foot">
+      <div class="stat">{{ stats.leaves }} 个知识点 · {{ stats.cards }} 张卡 · {{ stats.drafts }} 张待确认</div>
+      <div class="embed {{ 'ok' if embed_status.available else 'off' }}">
+        嵌入：{{ '本地模型在线' if embed_status.available else '未启用，检索退化为关键词' }}
+      </div>
+    </div>
+  </aside>
+
+  <section class="chat-main">
+    <div class="messages" id="messages">
+      {% for m in messages %}
+      <article class="msg {{ m.role }}">
+        <div class="msg-role">{{ '你' if m.role == 'user' else '老师' }}</div>
+        <div class="msg-body">{{ m.content }}</div>
+        {% if m.role == 'assistant' and m.model %}<div class="msg-meta">{{ m.model }}</div>{% endif %}
+      </article>
+      {% endfor %}
+      {% if not messages %}
+      <div class="empty">
+        <p>问一句试试。</p>
+        <p class="muted">学的过程会自己长出卡片——每轮答完，AI 会判断这轮值不值得记，值得就放到右边等你一键确认。</p>
+      </div>
+      {% endif %}
+    </div>
+
+    <form class="composer" id="composer">
+      <textarea name="text" rows="3" placeholder="问点什么…（Ctrl+Enter 发送）"></textarea>
+      <div class="composer-actions">
+        <span class="hint" id="hint"></span>
+        <button class="btn primary" type="submit">发送</button>
+      </div>
+    </form>
+  </section>
+
+  <aside class="rightbar">
+    <h3>待确认的卡</h3>
+    {% if drafts %}
+      {% for c in drafts %}
+      <div class="draft-card">
+        <div class="draft-title">{{ c.title }}</div>
+        <div class="draft-meta">
+          {{ '招式卡' if c.card_type == 'move' else '理解卡' }}
+          {% if c.tags %} · {{ c.tags | join(' / ') }}{% endif %}
+          {% if c.source_kind == 'self' %} · 自己拿下{% endif %}
+        </div>
+        {% if c.trigger_text %}<div class="draft-trigger">触发：{{ c.trigger_text }}</div>{% endif %}
+        <div class="draft-actions">
+          <button class="btn btn-small primary" onclick="confirmCard({{ c.id }})">记下</button>
+          <a class="btn btn-small" href="/card/{{ c.id }}">看看</a>
+          <button class="btn btn-small ghost" onclick="discardCard({{ c.id }})">丢弃</button>
+        </div>
+      </div>
+      {% endfor %}
+    {% else %}
+      <p class="muted small">还没有待确认的卡。聊完一轮如果出现了「卡住又通了」的瞬间，这里会长出东西。</p>
+    {% endif %}
+
+    {% if session_cards %}
+      <h3>这个会话的卡</h3>
+      {% for c in session_cards %}
+      <a class="mini-card" href="/card/{{ c.id }}">
+        <span>{{ c.title }}</span>
+        <small>{{ '招式' if c.card_type == 'move' else '理解' }}</small>
+      </a>
+      {% endfor %}
+    {% endif %}
+  </aside>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  bindComposer({{ session.id }});
+</script>
+{% endblock %}

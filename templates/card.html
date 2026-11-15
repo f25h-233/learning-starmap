@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}{{ card.title }} · 学习星图{% endblock %}
+
+{% block body %}
+<div class="two-col">
+  <section class="panel">
+    <div class="panel-head">
+      <h2>{{ card.title }}</h2>
+      <span class="chip">{{ '招式卡' if card.card_type == 'move' else '理解卡' }}</span>
+      {% if card.status == 'draft' %}<span class="chip warn">待确认</span>{% endif %}
+      {% if card.source_kind == 'self' %}<span class="chip self">自己拿下</span>{% else %}<span class="chip">借外物</span>{% endif %}
+    </div>
+
+    {% if card.card_type == 'move' %}
+      <div class="field"><b>触发</b>{{ card.trigger_text or '—' }}</div>
+      <div class="field"><b>动作</b>{{ card.action or '—' }}</div>
+      <div class="field"><b>产物</b>{{ card.product or '—' }}</div>
+      <div class="field"><b>层级</b>{{ {'upper': '上层：要把东西弄成什么形状', 'middle': '中层：选哪条路', 'lower': '下层：具体那一步怎么落笔'}.get(card.layer, '—') }}</div>
+      <div class="field"><b>失效</b>{{ card.failure or '—' }}</div>
+    {% else %}
+      <div class="field"><b>直觉</b>{{ card.intuition or '—' }}</div>
+      <div class="field"><b>出身</b>{{ card.lineage or '—' }}</div>
+      <div class="field"><b>边界</b>{{ card.boundary or '—' }}</div>
+    {% endif %}
+
+    {% if card.forces %}<div class="field"><b>为什么难</b>{{ card.forces }}</div>{% endif %}
+    {% if card.resulting_context %}<div class="field"><b>用了之后</b>{{ card.resulting_context }}</div>{% endif %}
+
+    <div class="field"><b>标签</b>{% for t in card.tags %}<span class="chip ghost">{{ t }}</span>{% else %}—{% endfor %}</div>
+
+    {% if card.status == 'draft' %}
+    <div class="draft-actions">
+      <button class="btn primary" onclick="confirmCard({{ card.id }})">记下这张卡</button>
+      <button class="btn ghost" onclick="discardCard({{ card.id }})">丢弃</button>
+    </div>
+    {% endif %}
+  </section>
+
+  <aside class="panel narrow">
+    <h3>挂在</h3>
+    {% if card.nodes %}
+      <ul class="plain-list">
+        {% for n in card.nodes %}
+        <li>
+          <a href="/node/{{ n.id }}">{{ n.title }}</a>
+          <small class="muted">{{ '主节点' if n.role == 'primary' else '相关' }}</small>
+        </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="muted small">还没挂到任何知识点。</p>
+    {% endif %}
+
+    <h3>来历</h3>
+    <p class="muted small">
+      {% if session %}<a href="/chat?subject={{ subject.slug }}&session_id={{ session.id }}">回原会话</a>{% endif %}
+      {% if card.model %}<br>模型：{{ card.model }}{% endif %}
+      <br>建卡：{{ card.created_at[:16] | replace('T', ' ') }}
+      {% if card.problem_id %}<br>题目 #{{ card.problem_id }}{% endif %}
+    </p>
+
+    <h3>状态</h3>
+    <p class="muted small">
+      {% if card.fsrs_stability %}
+        稳定度 S：{{ '%.1f' | format(card.fsrs_stability) }} 天 · 提取 {{ card.reps }} 次 · 遗忘 {{ card.lapses }} 次
+      {% else %}
+        还没被评定过（第一版只留字段，不启用衰减）
+      {% endif %}
+    </p>
+    <p class="muted small">接触 ≠ 提取：点开卡片不算碰过，只有带评分的提取事件才更新 S/D。</p>
+  </aside>
+</div>
+{% endblock %}
