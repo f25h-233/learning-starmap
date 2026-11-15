@@ -40,22 +40,26 @@ data/
 密钥和模型都在 `config.local.toml`（已 gitignore）。三个概念：
 
 ```toml
-[providers.siliconflow]      # 一家 API：OpenAI 兼容的 base_url + key
+[providers.commandcode]        # 一样 API：OpenAI 兼容的 base_url + key
+kind = "openai"
+base_url = "https://api.commandcode.ai/provider/v1"
+api_key = "user_..."           # 也可用 api_key_env / api_key_file
+# proxy = "http://127.0.0.1:7892"   # 需要本地代理时填；直连留空
+
+[providers.siliconflow]
 kind = "openai"
 base_url = "https://api.siliconflow.cn/v1"
 api_key_file = "C:/Users/qwe13/.claude/toolkit/.cache/siliconflow.key"
 
-[task_models]                # 任务 → 模型；可以写成数组，主模型挂了按序退下一个
-chat    = ["siliconflow:deepseek-ai/DeepSeek-V4.1-Flash"]
-tree    = ["siliconflow:deepseek-ai/DeepSeek-V4.1-Flash"]
-extract = ["siliconflow:deepseek-ai/DeepSeek-V4.1-Flash"]
-vision  = ["siliconflow:Qwen/Qwen3-VL-30B-A3B-Instruct"]
-
-[embed]                      # 嵌入只在本地跑
-model = "qwen3-embedding:0.6b"
+[task_models]                  # 任务 → 模型；数组 = 主 + 备，按序退
+chat    = ["commandcode:deepseek/deepseek-v4.1-flash", "commandcode:deepseek/deepseek-v4.1-flash-fast"]
+tree    = ["commandcode:deepseek/deepseek-v4.1-flash"]
+extract = ["commandcode:deepseek/deepseek-v4.1-flash"]
+vision  = ["siliconflow:Qwen/Qwen3-VL-30B-A3B-Instruct"]   # 看图的活单独分流
 ```
 
-要换厂商就加一个 `[providers.xxx]`，然后把 `[task_models]` 指过去。代码里没有任何模型字面量。
+要换厂商就加一个 `[providers.xxx]`，再把 `[task_models]` 指过去。**代码里没有任何模型字面量**，
+也没有写死某家协议——只要它是 OpenAI 兼容的 `/chat/completions` 就能用。
 
 ## 材料：文本和图片是等价的输入
 
