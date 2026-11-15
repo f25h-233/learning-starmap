@@ -1,8 +1,10 @@
-"""材料入库与解析（设计 §8.0：树的质量几乎完全由材料决定）。
+"""材料：入库、解析，以及**把材料变成模型能吃的输入**（设计 §8.0）。
 
-第一版只处理三类：纯文本 / Markdown、PDF（pypdf 取文字层）、其它按字节硬解。
-扫描版 PDF 出来是空字符串——这时状态记 failed 并在 parse_note 里写清楚，
-不要假装成功（假材料会生成假树）。
+材料不一定是文本。原生多模态模型对文本和图片的输入是等价的，
+所以这里不把图片先转成文字再喂过去——`material_parts()` 直接吐
+OpenAI 兼容的 content parts：该是文本就给文本，该是图就给图。
+
+扫描版 PDF 的状态是 `scanned`（有内容、只是没有文字层），不是 `failed`。
 """
 
 from __future__ import annotations
@@ -29,10 +31,13 @@ def _decode_bytes(data: bytes) -> str:
     return data.decode("utf-8", errors="replace")
 
 
-def _extract_pdf(data: bytes) -> tuple[str, str]:
+def _extract_pdf(data: bytes) -> tuple[str, str, int]:
     from pypdf import PdfReader  # 纯 Python，BSD-3
 
-    reader = PdfReader(io.BytesIO(data))
+    try:
+        reader = PdfReader(io.BytesIO(data))
+    except Exception as exc:
+        raise ValueError(f"这个 PDF 打不开：{exc}") from exc
     chunks: list[str] = []
     total = 0
     pages = len(reader.pages)
@@ -50,16 +55,16 @@ def _extract_pdf(data: bytes) -> tuple[str, str]:
     body = "".join(chunks).strip()
     note = f"{pages} 页，提取 {total} 字"
     if not body:
-        note += "；没有文字层（大概是扫描版，需要 OCR）"
-    return body, note
+        note += "；没有文字层（扫描件，按图读）"
+    return body, note, pages
 
 
-def _extract_text(filename: str, mime: str | None, data: bytes) -> tuple[str, str]:
+def _extract_text(filename: str, mime: str | None, data: bytes) -> tuple[str, str, int | None]:
     suffix = Path(filename).suffix.lower()
     if suffix == ".pdf" or (mime or "") == "application/pdf":
         return _extract_pdf(data)
     text = _decode_bytes(data)
-    return text, f"文本直读，{len(text)} 字"
+    return text, f"文本直读，{len(text)} 字", None
 
 
 def save_material(
@@ -84,16 +89,26 @@ def save_material(
     stored = settings.materials_dir / f"{stem}{suffix}"
     stored.write_bytes(data)
 
-    text, note = _extract_text(filename, mime, data)
+    text, note, page_total = _extract_text(filename, mime, data)
+    is_pdf = suffix == ".pdf" or (mime or "") == "application/pdf"
     text_name = f"{stem}.txt"
+
+    # 材料只有两种形态：有文字层（parsed）/ 只有图像（scanned）。
+    # 没有「失败」——解析不出文字不是材料坏了，是它本来就只有图；
+    # 真正的失败（超时、断连）发生在调用模型那一刻，属于另一种错误，不写进材料状态。
     if text.strip():
         (settings.materials_dir / text_name).write_text(text, encoding="utf-8")
         text_path = text_name
         status = "parsed"
-    else:
+    elif is_pdf:
         text_path = None
-        status = "failed"
-        note = note or "没有解析出任何文本"
+        status = "scanned"
+        note = f"扫描件（{page_total or '?'} 页，无文字层）：按图喂给多模态模型"
+    else:
+        text_path = text_name
+        (settings.materials_dir / text_name).write_text("", encoding="utf-8")
+        status = "parsed"
+        note = note or "文本为空"
 
     return store.get_material(
         conn,
@@ -111,6 +126,7 @@ def save_material(
                 "parse_note": note,
                 "text_path": text_path,
                 "text_chars": len(text.strip()),
+                "page_count": page_total,
             },
         ),
     )  # type: ignore[return-value]
@@ -129,3 +145,129 @@ def read_material_text(settings: Settings, material: dict, limit: int = 40_000) 
     # 压掉多余空行，省 token
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
+
+
+# ── 材料 → 模型输入 ────────────────────────────────────────────────────
+# 原生多模态模型对「文本」和「图片」的输入是等价的。所以这里不把图先 OCR 成字，
+# 而是直接产出一段 OpenAI 兼容的 content parts：该给文字给文字，该给图给图。
+
+
+def page_count(pdf_path: Path) -> int:
+    from pypdf import PdfReader
+
+    try:
+        return len(PdfReader(str(pdf_path)).pages)
+    except Exception:
+        return 0
+
+
+def page_image(pdf_path: Path, page_no: int, max_side: int = 1600) -> bytes | None:
+    """取某一页的图（扫描件一页通常就是一张整页图）。取不到返回 None。"""
+    from PIL import Image
+    from pypdf import PdfReader
+
+    reader = PdfReader(str(pdf_path))
+    if page_no < 1 or page_no > len(reader.pages):
+        return None
+    try:
+        images = list(reader.pages[page_no - 1].images)
+    except Exception:
+        return None
+    if not images:
+        return None
+    biggest = max(images, key=lambda item: len(item.data))
+    try:
+        image = Image.open(io.BytesIO(biggest.data))
+    except Exception:
+        return None
+    if image.mode not in ("L", "RGB"):
+        image = image.convert("RGB")
+    if max(image.size) > max_side:
+        ratio = max_side / max(image.size)
+        image = image.resize((max(1, int(image.width * ratio)), max(1, int(image.height * ratio))))
+    buf = io.BytesIO()
+    image.save(buf, format="JPEG", quality=85)
+    return buf.getvalue()
+
+
+def parse_page_spec(spec: str | None, total: int, default_count: int = 6) -> list[int]:
+    """'12-16' / '1,3,5' / '12-' / 空（取前 default_count 页）→ 页码列表。"""
+    if total <= 0:
+        return []
+    if not spec or not str(spec).strip():
+        return list(range(1, min(total, default_count) + 1))
+    text = str(spec).strip()
+    pages: list[int] = []
+    for chunk in text.split(","):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        if "-" in chunk:
+            left, _, right = chunk.partition("-")
+            start = int(left) if left.strip().isdigit() else 1
+            end = int(right) if right.strip().isdigit() else start + default_count - 1
+            pages.extend(range(start, end + 1))
+        elif chunk.isdigit():
+            pages.append(int(chunk))
+    seen: list[int] = []
+    for page in pages:
+        if 1 <= page <= total and page not in seen:
+            seen.append(page)
+    return seen[:50]  # 一次别塞太多图，token 会爆
+
+
+def material_parts(
+    settings: "Settings",
+    material: dict,
+    *,
+    pages: str | None = None,
+    max_pages: int = 6,
+    text_limit: int = 40_000,
+) -> tuple[list[dict], bool]:
+    """把一份材料变成 content parts。返回 (parts, has_image)。"""
+    import base64
+
+    title = material.get("title") or material.get("filename") or "材料"
+    parts: list[dict] = []
+    if material.get("text_path"):
+        text = read_material_text(settings, material, limit=text_limit)
+        if text.strip():
+            parts.append({"type": "text", "text": f"### 材料：{title}\n{text}"})
+            return parts, False
+
+    filename = material.get("filename")
+    if not filename:
+        parts.append({"type": "text", "text": f"### 材料：{title}\n（没有可用的内容）"})
+        return parts, False
+
+    path = settings.materials_dir / str(filename)
+    if path.suffix.lower() != ".pdf" or not path.is_file():
+        parts.append({"type": "text", "text": f"### 材料：{title}\n（没有可用的内容）"})
+        return parts, False
+
+    total = int(material.get("page_count") or 0) or page_count(path)
+    wanted = parse_page_spec(pages, total, max_pages) if pages else list(range(1, min(total, max_pages) + 1))
+    page_label = "、".join(str(n) for n in wanted) if wanted else "（无）"
+    parts.append(
+        {
+            "type": "text",
+            "text": (
+                f"### 材料：{title}（扫描件，共 {total} 页）\n"
+                f"下面是第 {page_label} 页的扫描图，按页码顺序排列。"
+                "直接看图，不要依赖任何文字层。"
+            ),
+        }
+    )
+    has_image = False
+    for page_no in wanted:
+        data = page_image(path, page_no)
+        if not data:
+            continue
+        parts.append(
+            {
+                "type": "image_url",
+                "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(data).decode("ascii")},
+            }
+        )
+        has_image = True
+    return parts, has_image

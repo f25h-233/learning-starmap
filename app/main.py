@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +47,7 @@ class TreeIn(BaseModel):
     subject_id: int
     material_ids: list[int] = Field(default_factory=list)
     replace: bool = False
+    pages: str | None = None      # 扫描件读哪几页：'12-16' / '1,3,5'，空则取前几页
 
 
 # ── 应用工厂 ──────────────────────────────────────────────────────────
@@ -347,6 +349,20 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
         )
         return {"ok": True, "material": material}
 
+    @app.post("/api/images")
+    def api_upload_image(file: UploadFile = File(...)):
+        data = file.file.read()
+        if not data:
+            raise HTTPException(400, "空文件")
+        if len(data) > 25 * 1024 * 1024:
+            raise HTTPException(413, "图片太大（上限 25MB）")
+        suffix = Path(file.filename or "").suffix.lower()
+        if suffix not in (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"):
+            suffix = ".png"
+        name = f"{uuid.uuid4().hex}{suffix}"
+        (settings.images_dir / name).write_bytes(data)
+        return {"ok": True, "path": str(settings.images_dir / name), "name": name}
+
     @app.post("/api/tree/build")
     def api_build_tree(payload: TreeIn, conn=Depends(get_conn)):
         try:
@@ -356,6 +372,7 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
                 payload.subject_id,
                 payload.material_ids,
                 replace=payload.replace,
+                pages=payload.pages,
             )
         except Exception as exc:
             raise HTTPException(502, f"生成树失败：{exc}") from exc

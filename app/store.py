@@ -259,6 +259,7 @@ def insert_material(conn, values: dict) -> int:
         "parse_note": values.get("parse_note"),
         "text_path": values.get("text_path"),
         "text_chars": values.get("text_chars"),
+        "page_count": values.get("page_count"),
         "created_at": utcnow(),
     }
     with conn:

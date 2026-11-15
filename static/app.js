@@ -24,14 +24,45 @@ function bindComposer(sessionId) {
   const form = document.getElementById('composer');
   if (!form) return;
   const textarea = form.querySelector('textarea');
+  const fileInput = document.getElementById('image-input');
+  const names = document.getElementById('attach-names');
+  let files = [];
+
+  const showFiles = () => {
+    if (names) names.textContent = files.map((f) => f.name || '剪贴板图片').join('、');
+  };
+  fileInput?.addEventListener('change', () => {
+    files = files.concat(Array.from(fileInput.files || []));
+    fileInput.value = '';
+    showFiles();
+  });
+  // 直接粘图：图片和文字对模型是等价的输入，不必先存成文件再描述
+  textarea.addEventListener('paste', (event) => {
+    const items = Array.from(event.clipboardData?.items || []);
+    const pasted = items.filter((i) => i.type.startsWith('image/')).map((i) => i.getAsFile()).filter(Boolean);
+    if (pasted.length) {
+      files = files.concat(pasted);
+      showFiles();
+    }
+  });
+
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     const text = (textarea.value || '').trim();
-    if (!text) return;
+    if (!text && !files.length) return;
     textarea.disabled = true;
-    setHint('正在回答，随后会自动判断这轮值不值得记卡（可能要几十秒）…');
     try {
-      await postJSON('/api/chat/' + sessionId + '/turn', { text: text, extract: true });
+      const imagePaths = [];
+      for (const file of files) {
+        setHint('上传图片…');
+        const fd = new FormData();
+        fd.append('file', file);
+        const res = await fetch('/api/images', { method: 'POST', body: fd });
+        if (!res.ok) throw new Error(await res.text());
+        imagePaths.push((await res.json()).path);
+      }
+      setHint('正在回答，随后会自动判断这轮值不值得记卡（可能要几十秒）…');
+      await postJSON('/api/chat/' + sessionId + '/turn', { text: text, extract: true, image_paths: imagePaths });
       window.location.reload();
     } catch (err) {
       setHint('出错了：' + err.message, true);
@@ -76,13 +107,14 @@ async function discardCard(cardId) {
   }
 }
 
-async function buildTree(subjectId, materialIds, replace) {
+async function buildTree(subjectId, materialIds, replace, pages) {
   setHint('正在生成知识树…可能要一分钟，别关页面');
   try {
     const data = await postJSON('/api/tree/build', {
       subject_id: subjectId,
       material_ids: materialIds || [],
       replace: !!replace,
+      pages: pages || null,
     });
     setHint('生成完成：' + data.nodes + ' 个节点（' + data.mode + '）');
     setTimeout(() => { window.location.href = '/tree'; }, 600);

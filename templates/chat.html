@@ -45,8 +45,12 @@
     </div>
 
     <form class="composer" id="composer">
-      <textarea name="text" rows="3" placeholder="问点什么…（Ctrl+Enter 发送）"></textarea>
+      <textarea name="text" rows="3" placeholder="问点什么…也可以直接粘一张图（Ctrl+Enter 发送）"></textarea>
       <div class="composer-actions">
+        <label class="btn btn-small attach">附图
+          <input type="file" id="image-input" accept="image/*" multiple hidden>
+        </label>
+        <span class="attach-names" id="attach-names"></span>
         <span class="hint" id="hint"></span>
         <button class="btn primary" type="submit">发送</button>
       </div>

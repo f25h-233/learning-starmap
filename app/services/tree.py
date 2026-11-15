@@ -17,10 +17,8 @@ from ..config import Settings
 from ..db import insert, utcnow
 from ..llm import complete_json
 from ..textutil import clean_text, make_slug
-from .materials import read_material_text
+from .materials import material_parts
 
-MATERIAL_TOTAL_CHARS = 24_000
-MATERIAL_EACH_CHARS = 12_000
 MAX_DEPTH = 3  # 章 / 节 / 叶子
 
 SKELETON_NOTE = (
@@ -34,18 +32,15 @@ MATERIAL_NOTE = (
 )
 
 
-def _gather_material_text(settings: Settings, materials: Iterable[dict]) -> str:
-    chunks: list[str] = []
-    budget = MATERIAL_TOTAL_CHARS
+def _gather_parts(settings: Settings, materials: Iterable[dict], pages: str | None) -> tuple[list[dict], bool]:
+    """材料 → 消息内容块。文本材料给文本，扫描件给扫描页的图，两者一视同仁。"""
+    parts: list[dict] = []
+    has_image = False
     for material in materials:
-        if budget <= 0:
-            break
-        text = read_material_text(settings, material, limit=min(MATERIAL_EACH_CHARS, budget))
-        if not text:
-            continue
-        chunks.append(f"### 材料：{material['title']}（{material['kind']}）\n{text}")
-        budget -= len(text)
-    return "\n\n".join(chunks)
+        material_parts_list, is_image = material_parts(settings, material, pages=pages)
+        parts.extend(material_parts_list)
+        has_image = has_image or is_image
+    return parts, has_image
 
 
 def _validate(data: Any) -> None:
@@ -165,20 +160,23 @@ def build_tree(
     material_ids: list[int] | None = None,
     *,
     replace: bool = False,
+    pages: str | None = None,
 ) -> dict:
     subject = store.get_subject(conn, subject_id)
     if subject is None:
         raise ValueError(f"学科不存在：{subject_id}")
 
     materials = store.materials_by_ids(conn, material_ids or [])
-    material_text = _gather_material_text(settings, materials)
-    mode = "material" if material_text.strip() else "skeleton"
+    parts, has_image = _gather_parts(settings, materials, pages)
+    mode = "material" if materials else "skeleton"
+
+    # 材料里有扫描页 → 换能看图的模型；纯文本材料仍走 tree 那条。
+    task = "vision" if has_image else "tree"
 
     prompt = prompts.render(
         "tree",
         subject_name=subject["name"],
-        mode_note=MATERIAL_NOTE if mode == "material" else SKELETON_NOTE,
-        material_text=material_text or "（无材料）",
+        mode_note=MATERIAL_NOTE if materials else SKELETON_NOTE,
     )
 
     build_id = insert(
@@ -188,7 +186,7 @@ def build_tree(
             "subject_id": subject_id,
             "status": "running",
             "mode": mode,
-            "model": settings.model_label("tree"),
+            "model": settings.model_label(task),
             "material_ids": json.dumps(material_ids) if material_ids else None,
             "prompt_version": prompts.version("tree"),
             "created_at": utcnow(),
@@ -197,12 +195,13 @@ def build_tree(
     conn.commit()
 
     try:
+        content = [{"type": "text", "text": prompt}, *parts]
         data, result = complete_json(
-            "tree",
-            [{"role": "user", "content": prompt}],
+            task,
+            [{"role": "user", "content": content}],
             settings,
             validate=_validate,
-            max_tokens=8000,
+            max_tokens=16000,  # 一整本书的 TOC 可能上百个叶子，8000 会截断
             temperature=0.2,
             conn=conn,
         )

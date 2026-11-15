@@ -74,8 +74,15 @@ def send_turn(
 
     parts: list[dict] = []
     if image_paths:
+        # 只允许读 data/images 下的文件，防止把任意路径塞进来
+        root = settings.images_dir.resolve()
         for path in image_paths:
-            part = _image_part(path)
+            resolved = Path(path).resolve()
+            try:
+                resolved.relative_to(root)
+            except ValueError as exc:
+                raise ValueError(f"图片不在 data/images 下：{path}") from exc
+            part = _image_part(str(resolved))
             if part:
                 parts.append(part)
 
@@ -95,8 +102,10 @@ def send_turn(
         content: Any = [{"type": "text", "text": text}] + parts
         messages[-1] = {"role": "user", "content": content}
 
+    # 有图就走能看图的模型：文本和图片对它是等价的输入，不需要先转写
+    task = "vision" if parts else "chat"
     result = complete(
-        "chat",
+        task,
         messages,
         settings,
         temperature=0.6 if temperature is None else temperature,
