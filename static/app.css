@@ -356,3 +356,11 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
 .messages.marker-mode ::selection { background: transparent; }
 
 .marker-status { font-size: 12px; color: var(--accent); }
+
+.icon-btn {
+  width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--surface);
+  color: var(--muted); cursor: pointer; padding: 0;
+}
+.icon-btn:hover { color: var(--text); background: #f0f3f5; }
+.icon-btn.active { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }

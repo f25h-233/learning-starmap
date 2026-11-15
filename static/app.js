@@ -608,13 +608,15 @@ function setupMarker(sessionId) {
     return msg ? Number(msg.dataset.messageId) || null : null;
   }
 
+  // 工具条只在「真的划了东西」之后才展开，平时只有一个小笔图标
   function updateStatus() {
     const chars = strokes.reduce((sum, s) => sum + s.text.length, 0);
-    btn.textContent = active ? '划重点中' : '划重点';
+    const has = strokes.length > 0;
+    btn.classList.toggle('active', active);
+    btn.title = active ? '退出划重点（Esc）' : '划重点：点一下，光标变笔；按住拖过高亮；滚轮调笔宽';
+    bar.hidden = !(active && has);
     const status = document.getElementById('marker-status');
-    if (status) {
-      status.textContent = strokes.length ? '已划 ' + strokes.length + ' 段 / ' + chars + ' 字' : '';
-    }
+    if (status) status.textContent = has ? '已划 ' + strokes.length + ' 段 / ' + chars + ' 字' : '';
   }
 
   function onDown(event) {
@@ -663,13 +665,16 @@ function setupMarker(sessionId) {
     const selection = window.getSelection();
     if (selection) selection.removeAllRanges();
     updateStatus();
+    setHint('');   // 划到东西了，入口提示可以收了
   }
 
   function onWheel(event) {
     if (!active) return;
     event.preventDefault();
     width = clamp(width + (event.deltaY > 0 ? 6 : -6), 8, 64);
-    if (widthLabel) widthLabel.textContent = width < 28 ? '细（选字）' : '粗（整行）';
+    const mode = width < 28 ? '细·按字选' : '粗·整行';
+    btn.title = '笔宽：' + mode + '（滚轮调）';
+    if (widthLabel) widthLabel.textContent = mode;
   }
 
   function onLayerClick(event) {
@@ -692,6 +697,7 @@ function setupMarker(sessionId) {
     ensureLayer();
     document.getElementById('marker-eraser').classList.remove('active');
     updateStatus();
+    setHint('按住拖过要记的内容 · 滚轮调笔宽');
   }
 
   function exit() {
@@ -710,6 +716,7 @@ function setupMarker(sessionId) {
     if (selection) selection.removeAllRanges();
     updateStatus();
     if (noteInput) noteInput.value = '';
+    setHint('');
   }
 
   async function confirm() {
