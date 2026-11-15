@@ -70,6 +70,9 @@ extract = '''
       "resulting_context": "进入「求导之后重新判型」的循环",
       "tags": ["基础"],
       "source_kind": "borrowed",
+      "signal": "stuck_then_solved",
+      "value": 0.85,
+      "value_reason": "从直接代 0 被打碎，走到判型与前提检查",
       "node_slug": "ch02-derivative.rules.lhopital",
       "related_node_slugs": ["ch02-derivative.rules.equivalent-infinitesimal"]
     }

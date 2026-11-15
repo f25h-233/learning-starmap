@@ -360,10 +360,14 @@ def extract_from_turn(
         card = sanitize_card(raw)
         if card is None:
             continue
-        card["signal"] = _pick_signal(raw.get("signal"))
+        raw_signal = str(raw.get("signal") or "").strip().lower()
+        card["signal"] = _pick_signal(raw_signal)
         card["value_score"] = _pick_value(raw.get("value"))
         card["value_reason"] = clean_text(raw.get("value_reason"), 120) or None
-        if not skip_value_filter and (
+        # 模型没给 signal/value（旧提示词、或换了模型）时不要静默丢卡——
+        # 判不了就放行，只受每轮上限约束；否则一次提示词漂移就会让抽卡全灭。
+        unjudged = not raw_signal and raw.get("value") is None
+        if not skip_value_filter and not unjudged and (
             card["signal"] not in tier_cfg["signals"] or card["value_score"] < tier_cfg["min_value"]
         ):
             skipped_signal += 1

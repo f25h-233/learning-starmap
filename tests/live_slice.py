@@ -104,10 +104,11 @@ def main() -> int:
     print(f"  助手回复（{time.time() - t0:.1f}s）：")
     print("    " + (payload["message"]["content"] or "").replace("\n", "\n    ")[:600])
 
-    extraction = payload.get("extraction") or {}
+    extract_resp = client.post(f"/api/sessions/{session_id}/extract")
+    extraction = extract_resp.json() if extract_resp.status_code == 200 else {"error": extract_resp.text}
     print(f"\n④ 抽卡结果：worth_recording={extraction.get('worth_recording')}  reason={extraction.get('reason')}")
-    if payload.get("extraction_error"):
-        print("  抽卡报错：", payload["extraction_error"][:800])
+    if extraction.get("error"):
+        print("  抽卡报错：", str(extraction["error"])[:800])
     cards = extraction.get("cards") or []
     if not cards:
         print("  这轮没抽出卡（真模型判断这轮不值得记）。流水线本身是通的。")
