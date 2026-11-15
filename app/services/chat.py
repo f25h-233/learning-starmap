@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import base64
 import mimetypes
+import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from .. import prompts, store
 from ..config import Settings
-from ..llm import complete
+from ..llm import complete, stream as llm_stream
 
 MAX_HISTORY_MESSAGES = 24
 MAX_HISTORY_CHARS = 24_000
@@ -123,3 +124,92 @@ def send_turn(
         tokens_out=result.tokens_out,
     )
     return {"message": assistant, "model": result.model, "latency_ms": result.latency_ms}
+
+
+def _image_parts(paths: list[str], settings: Settings) -> tuple[list[dict], list[dict]]:
+    """一张图两套 parts：给模型看的是 data URL，存进消息里的是 /media/xxx 路径。"""
+    root = settings.images_dir.resolve()
+    llm_parts: list[dict] = []
+    stored_parts: list[dict] = []
+    for raw in paths:
+        resolved = Path(raw).resolve()
+        try:
+            resolved.relative_to(root)
+        except ValueError as exc:
+            raise ValueError(f"图片不在 data/images 下：{raw}") from exc
+        part = _image_part(str(resolved))
+        if part:
+            llm_parts.append(part)
+            stored_parts.append({"type": "image", "path": f"/media/{resolved.name}"})
+    return llm_parts, stored_parts
+
+
+def stream_turn(
+    conn,
+    settings: Settings,
+    session_id: int,
+    text: str,
+    *,
+    image_paths: list[str] | None = None,
+    temperature: float | None = None,
+) -> Iterator[dict]:
+    """流式一轮：边收边吐。最后一个事件是 done，里面带落库后的 message_id。"""
+    session = store.get_session(conn, session_id)
+    if session is None:
+        raise ValueError(f"会话不存在：{session_id}")
+
+    llm_parts, stored_parts = _image_parts(image_paths or [], settings)
+    store.add_message(conn, session_id, "user", text, parts=stored_parts or None)
+    _auto_title(conn, session_id, text or "（图片）")
+
+    messages: list[dict] = [{"role": "system", "content": prompts.load("chat_system")}]
+    messages.extend(_history_for_llm(conn, session_id))
+    if llm_parts:
+        messages[-1] = {"role": "user", "content": [{"type": "text", "text": text}] + llm_parts}
+
+    started = time.time()
+    content_buf: list[str] = []
+    reasoning_buf: list[str] = []
+    model = ""
+    usage: dict[str, Any] = {}
+
+    for chunk in llm_stream(
+        "chat",
+        messages,
+        settings,
+        temperature=0.6 if temperature is None else temperature,
+        max_tokens=4000,
+    ):
+        if chunk.get("model"):
+            model = chunk["model"]
+        if chunk.get("usage"):
+            usage = chunk["usage"]
+        if chunk.get("reasoning"):
+            reasoning_buf.append(chunk["reasoning"])
+            yield {"type": "reasoning", "delta": chunk["reasoning"]}
+        if chunk.get("content"):
+            content_buf.append(chunk["content"])
+            yield {"type": "content", "delta": chunk["content"]}
+
+    elapsed_ms = int((time.time() - started) * 1000)
+    answer = "".join(content_buf)
+    meta = {
+        "reasoning": "".join(reasoning_buf) or None,
+        "elapsed_ms": elapsed_ms,
+    }
+    message = store.add_message(
+        conn,
+        session_id,
+        "assistant",
+        answer,
+        model=model or None,
+        tokens_in=usage.get("prompt_tokens"),
+        tokens_out=usage.get("completion_tokens"),
+        meta=meta,
+    )
+    yield {
+        "type": "done",
+        "message_id": int(message["id"]),
+        "model": model,
+        "elapsed_ms": elapsed_ms,
+    }

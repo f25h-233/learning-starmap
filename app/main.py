@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import uuid
@@ -12,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
@@ -26,6 +27,31 @@ from .services import tree as tree_svc
 
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATES = Jinja2Templates(directory=str(ROOT / "templates"))
+
+def _enrich(messages: list[dict]) -> list[dict]:
+    out: list[dict] = []
+    for message in messages:
+        item = dict(message)
+        try:
+            parts = json.loads(message["parts_json"]) if message.get("parts_json") else []
+        except Exception:
+            parts = []
+        images = []
+        for part in parts:
+            if part.get("type") == "image" and part.get("path"):
+                images.append(part["path"])
+            elif part.get("type") == "image_url":  # 早期版本存的是 base64，兼容一下
+                images.append((part.get("image_url") or {}).get("url"))
+        item["images"] = [src for src in images if src]
+        try:
+            meta = json.loads(message["meta_json"]) if message.get("meta_json") else {}
+        except Exception:
+            meta = {}
+        item["reasoning"] = meta.get("reasoning")
+        item["elapsed_s"] = round(meta["elapsed_ms"] / 1000) if meta.get("elapsed_ms") else None
+        out.append(item)
+    return out
+
 
 def _run_extraction(settings: config.Settings, session_id: int) -> None:
     """后台抽卡：答完先回，卡慢慢长。用自己的连接——请求那条已经关了。"""
@@ -139,7 +165,7 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
         session = store.get_session(conn, session_id)
         if session is None:
             raise HTTPException(404, "会话不存在")
-        messages = store.list_messages(conn, session_id)
+        messages = _enrich(store.list_messages(conn, session_id))
         session_drafts = store.session_cards(conn, session_id, statuses=("draft",))
         session_active = store.session_cards(conn, session_id, statuses=("active",))
         return TEMPLATES.TemplateResponse(
@@ -331,9 +357,9 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
         }
 
     @app.post("/api/sessions/{session_id}/extract")
-    def api_extract(session_id: int, conn=Depends(get_conn)):
+    def api_extract(session_id: int, force: bool = False, conn=Depends(get_conn)):
         try:
-            return cards_svc.extract_from_turn(conn, settings, session_id, force=True)
+            return cards_svc.extract_from_turn(conn, settings, session_id, force=force)
         except Exception as exc:
             raise HTTPException(502, f"抽卡失败：{exc}") from exc
 
@@ -373,6 +399,45 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
             mime=file.content_type,
         )
         return {"ok": True, "material": material}
+
+    @app.post("/api/chat/{session_id}/stream")
+    def api_stream(session_id: int, payload: TurnIn):
+        if not payload.text.strip() and not payload.image_paths:
+            raise HTTPException(400, "空的输入")
+
+        def event_stream():
+            conn = db.connect(settings.db_path)
+            try:
+                for event in chat_svc.stream_turn(
+                    conn, settings, session_id, payload.text.strip(),
+                    image_paths=payload.image_paths or None,
+                ):
+                    yield "data: " + json.dumps(event, ensure_ascii=False) + "\n\n"
+                yield "data: " + json.dumps({"type": "end"}, ensure_ascii=False) + "\n\n"
+            except Exception as exc:  # noqa: BLE001
+                yield "data: " + json.dumps(
+                    {"type": "error", "message": str(exc)[:500]}, ensure_ascii=False
+                ) + "\n\n"
+            finally:
+                conn.close()
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.get("/media/{name}")
+    def media(name: str):
+        safe = Path(name).name
+        path = (settings.images_dir / safe).resolve()
+        try:
+            path.relative_to(settings.images_dir.resolve())
+        except ValueError:
+            raise HTTPException(404, "找不到")
+        if not path.is_file():
+            raise HTTPException(404, "找不到")
+        return FileResponse(path)
 
     @app.post("/api/images")
     def api_upload_image(file: UploadFile = File(...)):

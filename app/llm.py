@@ -309,3 +309,97 @@ def complete_json(
                 },
             ]
     raise LLMError(f"JSON 输出连续不合格：{last_error}")
+
+
+# ── 流式 ──────────────────────────────────────────────────────────────
+
+
+def _stream_one(
+    prov: Provider,
+    model: str,
+    messages: list[dict],
+    temperature: float,
+    max_tokens: int,
+    timeout: float | None,
+):
+    """往上游发一次流式请求，逐块吐出 {model, content, reasoning, usage}。"""
+    if prov.is_mock:
+        raw = prov.responses.get("chat") or prov.responses.get("default") or ""
+        yield {"model": "mock", "content": raw, "reasoning": None, "usage": None}
+        return
+
+    url = f"{prov.base_url}/chat/completions"
+    headers = {"Content-Type": "application/json", **prov.headers}
+    if prov.api_key:
+        headers["Authorization"] = f"Bearer {prov.api_key}"
+    payload: dict[str, Any] = {
+        "model": model,
+        "messages": messages,
+        "temperature": temperature,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+    if max_tokens:
+        payload["max_tokens"] = int(max_tokens)
+
+    client_kwargs: dict[str, Any] = {"timeout": httpx.Timeout(timeout or prov.timeout, connect=15.0)}
+    if prov.proxy:
+        client_kwargs["proxy"] = prov.proxy
+
+    yield {"model": model, "content": None, "reasoning": None, "usage": None}
+    with httpx.Client(**client_kwargs) as client:
+        with client.stream("POST", url, headers=headers, json=payload) as resp:
+            if resp.status_code >= 400:
+                body = resp.read().decode("utf-8", "replace")[:500]
+                if resp.status_code == 429 or resp.status_code >= 500:
+                    raise _Transient(f"HTTP {resp.status_code}: {body}")
+                raise LLMError(f"{prov.name} HTTP {resp.status_code}: {body}")
+            for line in resp.iter_lines():
+                if not line:
+                    continue
+                if line.startswith("data:"):
+                    data = line[5:].strip()
+                else:
+                    data = line.strip()
+                if data == "[DONE]":
+                    break
+                if not data.startswith("{"):
+                    continue
+                try:
+                    obj = json.loads(data)
+                except json.JSONDecodeError:
+                    continue
+                choices = obj.get("choices") or []
+                delta = (choices[0].get("delta") or {}) if choices else {}
+                reasoning = delta.get("reasoning_content") or delta.get("reasoning")
+                content = delta.get("content")
+                usage = obj.get("usage")
+                if reasoning or content or usage:
+                    yield {"model": model, "content": content, "reasoning": reasoning, "usage": usage}
+
+
+def stream(
+    task: str,
+    messages: list[dict],
+    settings: Settings,
+    *,
+    temperature: float = 0.6,
+    max_tokens: int = 4000,
+    timeout: float | None = None,
+):
+    """流式调用。候选模型按序试；一旦开始吐字就不再换人（换人会重复内容）。"""
+    errors: list[str] = []
+    for prov, model in settings.candidates(task):
+        started = False
+        try:
+            for chunk in _stream_one(prov, model, messages, temperature, max_tokens, timeout):
+                if chunk.get("content") or chunk.get("reasoning"):
+                    started = True
+                yield chunk
+            return
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{prov.name}/{model}: {type(exc).__name__}: {str(exc)[:200]}")
+            if started:
+                raise LLMError("流式过程中断了：" + "；".join(errors)) from exc
+            continue
+    raise LLMError("所有候选模型都失败了：\n" + "\n".join(f"  - {e}" for e in errors))
