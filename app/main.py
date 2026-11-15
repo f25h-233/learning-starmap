@@ -163,6 +163,8 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
         subj = current_subject(conn, subject)
         tree = store.node_tree(conn, int(subj["id"]))
         counts = store.node_card_counts(conn, int(subj["id"]))
+        # 「未归类」只在真有卡掉进去时才显示，空的时候别占地方
+        tree = [n for n in tree if not (n["kind"] == "inbox" and not counts.get(int(n["id"])))]
         materials = store.list_materials(conn, int(subj["id"]))
         return TEMPLATES.TemplateResponse(
             request,
