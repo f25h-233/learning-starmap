@@ -36,6 +36,7 @@ class Provider:
     kind: str = "openai"
     base_url: str = ""
     api_key: str = ""
+    proxy: str = ""          # 走本地代理时填 http://127.0.0.1:7892，直连留空
     timeout: float = 120.0
     headers: dict[str, str] = field(default_factory=dict)
     responses: dict[str, str] = field(default_factory=dict)
@@ -181,6 +182,7 @@ def load_settings(config_path: str | os.PathLike[str] | None = None) -> Settings
             kind=kind,
             base_url=str(spec.get("base_url", "")).rstrip("/"),
             api_key=_read_secret(name, spec),
+            proxy=str(spec.get("proxy", "") or ""),
             timeout=float(spec.get("timeout", 120.0)),
             headers={str(k): str(v) for k, v in (spec.get("headers") or {}).items()},
             responses={str(k): str(v) for k, v in (spec.get("responses") or {}).items()},

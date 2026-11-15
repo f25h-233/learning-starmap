@@ -85,7 +85,10 @@ def _post_openai(
             payload["max_tokens"] = int(max_tokens)
         if use_json_mode:
             payload["response_format"] = {"type": "json_object"}
-        with httpx.Client(timeout=httpx.Timeout(timeout or prov.timeout, connect=15.0)) as client:
+        client_kwargs: dict[str, Any] = {"timeout": httpx.Timeout(timeout or prov.timeout, connect=15.0)}
+        if prov.proxy:
+            client_kwargs["proxy"] = prov.proxy
+        with httpx.Client(**client_kwargs) as client:
             resp = client.post(url, headers=headers, json=payload)
         if resp.status_code >= 400:
             body = resp.text[:2000]
