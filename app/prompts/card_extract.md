@@ -30,9 +30,31 @@
 9. `source_kind` 判据不是「自己 vs AI」，而是「**最后那个形状有没有经过他的手**」：
    他自己想通、自己写出来的 = `"self"`；AI 给的、教材/网课给的、他只是看懂了的 = `"borrowed"`。
 
+### 这张卡值不值得记（先判断，再写内容）
+
+「值钱」只有四种证据，按强弱排：
+
+1. `error_corrected` —— 他原来的做法是错的（或差点错），这一轮被推翻了。**最值钱**。
+2. `stuck_then_solved` —— 对话里出现了明确的卡住、做不出来、困惑，然后通了。
+3. `self_derived` —— 结论是他自己写出来/推出来的，不是被告知的。
+4. `transferable` —— 能用到这一类题上；只对这一道题成立的技巧不算。
+
+其余情况一律标 `context_only`：只是复述教材、换个说法讲同一个点、或者这轮没有产生任何摩擦。
+
+再给 0~1 的 `value` 和一句话 `value_reason`（说明凭什么值/不值）。**不要为了凑数把 context_only 写成前四种。**
+
+{{tier_note}}
+
 ### 学科
 
 {{subject_name}}
+
+### 卡库里已经有的卡（不要写重复的）
+
+下面是这个学科已有的卡片标题。**同一件事换个说法、或者只是细化了一点点，都不算新卡**——
+遇到这种情况返回空数组，或者只在确实推进了一步时才写（比如它纠正了旧卡）。
+
+{{existing_cards}}
 
 ### 可选知识点（slug | 标题）
 
@@ -71,6 +93,9 @@ TRANSCRIPT
       "tags": ["基础"],
       "source_kind": "self | borrowed",
       "node_slug": "清单里的 slug 或 null",
+      "signal": "stuck_then_solved | error_corrected | self_derived | transferable | context_only",
+      "value": 0.0,
+      "value_reason": "一句话，说明凭什么值或不值",
       "related_node_slugs": []
     },
     {
@@ -84,10 +109,13 @@ TRANSCRIPT
       "tags": ["基础"],
       "source_kind": "self | borrowed",
       "node_slug": "清单里的 slug 或 null",
+      "signal": "stuck_then_solved | error_corrected | self_derived | transferable | context_only",
+      "value": 0.0,
+      "value_reason": "一句话，说明凭什么值或不值",
       "related_node_slugs": []
     }
   ]
 }
 
-`cards` 最多 3 张。`tags` 从「基础 / 易错 / 进阶」里选，可以多选。
+`cards` 数量按上面「档位」里说的来；没有值钱的信号就返回空数组。`tags` 从「基础 / 易错 / 进阶」里选，可以多选。
 招式卡必须有 trigger/action/product；理解卡必须有 intuition/lineage/boundary。

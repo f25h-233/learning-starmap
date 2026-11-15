@@ -21,6 +21,14 @@
     </ul>
     <div class="sidebar-foot">
       <div class="stat">{{ stats.leaves }} 个知识点 · {{ stats.cards }} 张卡 · {{ stats.drafts }} 张待确认</div>
+      <label class="tier-picker" title="低：只记被推翻/真卡住的；中：加上能迁移的；高：学新东西时多记一些">
+        抽卡密度
+        <select onchange="setTier(this.value)">
+          <option value="low" {{ 'selected' if card_tier == 'low' else '' }}>低</option>
+          <option value="standard" {{ 'selected' if card_tier == 'standard' else '' }}>中</option>
+          <option value="high" {{ 'selected' if card_tier == 'high' else '' }}>高</option>
+        </select>
+      </label>
       <div class="embed {{ 'ok' if embed_status.available else 'off' }}">
         嵌入：{{ '本地模型在线' if embed_status.available else '未启用，检索退化为关键词' }}
       </div>
@@ -72,22 +80,20 @@
   </section>
 
   <aside class="rightbar">
-    <h3>待确认的卡</h3>
+    <h3 class="drafts-head">
+      待确认 <span id="draft-count">{{ drafts | length }}</span>
+      <button class="linklike" onclick="discardAllDrafts({{ subject.id }})">全部丢弃</button>
+    </h3>
     <div id="drafts-panel">
       {% if drafts %}
         {% for c in drafts %}
         <div class="draft-card" data-id="{{ c.id }}">
           <div class="draft-title">{{ c.title }}</div>
-          <div class="draft-meta">
-            {{ '招式卡' if c.card_type == 'move' else '理解卡' }}
-            {% if c.tags %} · {{ c.tags | join(' / ') }}{% endif %}
-            {% if c.source_kind == 'self' %} · 自己拿下{% endif %}
-          </div>
-          {% if c.trigger_text %}<div class="draft-trigger">触发：{{ c.trigger_text }}</div>{% endif %}
+          <div class="draft-essence">{{ c.trigger_text or c.intuition or c.boundary or '' }}</div>
           <div class="draft-actions">
             <button class="btn btn-small primary" onclick="confirmCard({{ c.id }})">记下</button>
-            <a class="btn btn-small" href="/card/{{ c.id }}">看看</a>
-            <button class="btn btn-small ghost" onclick="discardCard({{ c.id }})">丢弃</button>
+            <a class="btn btn-small ghost" href="/card/{{ c.id }}">全文</a>
+            <button class="draft-x" title="丢弃" onclick="discardCard({{ c.id }})">×</button>
           </div>
         </div>
         {% endfor %}

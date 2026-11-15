@@ -20,6 +20,96 @@ from ..llm import complete_json
 from ..textutil import clean_text, parse_tags
 
 MAX_NODES_IN_PROMPT = 300
+
+# ── 抽卡档位：控量 ────────────────────────────────────────────────────
+# 低档只收「真被推翻过 / 真卡住过」的；高档适合在学新东西、基础还薄的时候。
+TIERS: dict[str, dict] = {
+    "low": {
+        "cap": 1,
+        "min_value": 0.6,
+        "signals": {"error_corrected", "stuck_then_solved"},
+        "note": (
+            "当前档位：**低**。这一轮最多收 1 张，而且只收 `error_corrected` 或 `stuck_then_solved`"
+            " 且 value ≥ 0.6 的。其余一律不写——宁可这一轮 0 张。"
+        ),
+    },
+    "standard": {
+        "cap": 2,
+        "min_value": 0.4,
+        "signals": {"error_corrected", "stuck_then_solved", "self_derived", "transferable"},
+        "note": (
+            "当前档位：**中**。最多 2 张，优先纠错与破卡；`self_derived` / `transferable` 次之。"
+            "同一件事不要拆成两张写。"
+        ),
+    },
+    "high": {
+        "cap": 3,
+        "min_value": 0.2,
+        "signals": {"error_corrected", "stuck_then_solved", "self_derived", "transferable", "context_only"},
+        "note": (
+            "当前档位：**高**（适合在学新东西、基础还薄）。最多 3 张，可以带上边界、对比类的理解卡；"
+            "但 `context_only` 也要说明它凭什么值得留。"
+        ),
+    },
+}
+DEFAULT_TIER = "standard"
+VALID_SIGNALS = {"error_corrected", "stuck_then_solved", "self_derived", "transferable", "context_only"}
+
+
+def get_tier(conn) -> str:
+    tier = (store.get_config(conn, "card_tier", DEFAULT_TIER) or DEFAULT_TIER).strip()
+    return tier if tier in TIERS else DEFAULT_TIER
+
+
+def set_tier(conn, tier: str) -> str:
+    tier = (tier or "").strip()
+    if tier not in TIERS:
+        raise ValueError(f"未知档位：{tier}")
+    store.set_config(conn, "card_tier", tier)
+    return tier
+
+
+def _pick_signal(value: object) -> str:
+    text = str(value or "").strip().lower()
+    return text if text in VALID_SIGNALS else "context_only"
+
+
+def _pick_value(value: object) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return max(0.0, min(1.0, number))
+
+
+def _bigrams(text: str) -> set[str]:
+    cleaned = "".join(ch for ch in (text or "").lower() if ch.isalnum())
+    if len(cleaned) < 2:
+        return {cleaned} if cleaned else set()
+    return {cleaned[i : i + 2] for i in range(len(cleaned) - 1)}
+
+
+def _similarity(a: str, b: str) -> float:
+    left, right = _bigrams(a), _bigrams(b)
+    if not left or not right:
+        return 0.0
+    return len(left & right) / len(left | right)
+
+
+def _is_duplicate(conn, subject_id: int, card: dict) -> bool:
+    """同一学科里已经有很像的卡就不再加——重复卡比没卡更烦人。"""
+    existing = store.rows(
+        conn,
+        "SELECT title, trigger_text FROM card WHERE subject_id = ? AND status IN ('active','draft') LIMIT 500",
+        (subject_id,),
+    )
+    for row in existing:
+        if _similar(card.get("title", ""), row.get("title") or "") >= 0.6:
+            return True
+        if _similar(card.get("trigger_text", "") or "", row.get("trigger_text") or "") >= 0.72:
+            return True
+    return False
+
 MAX_TRANSCRIPT_CHARS = 12_000
 ALLOWED_TAGS = ("基础", "易错", "进阶")
 
@@ -195,11 +285,15 @@ def extract_from_turn(
         return {"worth_recording": False, "reason": "这一轮没有内容", "cards": []}
 
     catalog = _node_catalog(conn, settings, subject_id, transcript)
+    tier = get_tier(conn)
+    existing = store.existing_card_titles(conn, int(subject_id), limit=40)
     prompt = prompts.render(
         "card_extract",
         subject_name=subject["name"] if subject else "",
         node_list=_format_catalog(catalog),
         transcript=transcript,
+        tier_note=TIERS[tier]["note"],
+        existing_cards=chr(10).join(f"- {t}" for t in existing) if existing else "（还没有卡）",
     )
 
     data, result = complete_json(
@@ -216,7 +310,14 @@ def extract_from_turn(
     worth = bool(data.get("worth_recording"))
     raw_cards = data.get("cards") or []
     if not worth and not force:
-        return {"worth_recording": False, "reason": clean_text(data.get("reason"), 500), "cards": []}
+        return {
+            "worth_recording": False,
+            "reason": clean_text(data.get("reason"), 500),
+            "cards": [],
+            "tier": tier,
+            "skipped_signal": 0,
+            "skipped_duplicate": 0,
+        }
 
     inbox_id = store.inbox_node(conn, int(subject_id))
     anchor_id = turn[-1]["id"] if turn else None
@@ -242,10 +343,25 @@ def extract_from_turn(
         )
 
     created: list[dict] = []
-    for raw in raw_cards[:3]:
+    tier_cfg = TIERS[tier]
+    skipped_duplicate = 0
+    skipped_signal = 0
+
+    for raw in raw_cards:
         card = sanitize_card(raw)
         if card is None:
             continue
+        card["signal"] = _pick_signal(raw.get("signal"))
+        card["value_score"] = _pick_value(raw.get("value"))
+        card["value_reason"] = clean_text(raw.get("value_reason"), 120) or None
+        if card["signal"] not in tier_cfg["signals"] or card["value_score"] < tier_cfg["min_value"]:
+            skipped_signal += 1
+            continue
+        if _is_duplicate(conn, int(subject_id), card):
+            skipped_duplicate += 1
+            continue
+        if len(created) >= tier_cfg["cap"]:
+            break
         node_slug = card.pop("node_slug", None)
         related_slugs = card.pop("related_node_slugs", [])
         card.update(
@@ -295,6 +411,9 @@ def extract_from_turn(
         "reason": clean_text(data.get("reason"), 500),
         "problem_id": problem_id,
         "cards": created,
+        "tier": tier,
+        "skipped_signal": skipped_signal,
+        "skipped_duplicate": skipped_duplicate,
         "model": result.model,
     }
 

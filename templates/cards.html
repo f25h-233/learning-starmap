@@ -30,9 +30,7 @@
         {% if c.source_kind == 'self' %}<span class="chip self">自己拿下</span>{% endif %}
         {% for t in c.tags %}<span class="chip ghost">{{ t }}</span>{% endfor %}
       </div>
-      {% if c.trigger_text %}<div class="field"><b>触发</b>{{ c.trigger_text }}</div>{% endif %}
-      {% if c.action %}<div class="field"><b>动作</b>{{ c.action }}</div>{% endif %}
-      {% if c.intuition %}<div class="field"><b>直觉</b>{{ c.intuition }}</div>{% endif %}
+      <div class="draft-essence">{{ c.trigger_text or c.intuition or c.boundary or c.action or '' }}</div>
       {% if c.status == 'draft' %}
       <div class="draft-actions">
         <button class="btn btn-small primary" onclick="confirmCard({{ c.id }})">记下</button>

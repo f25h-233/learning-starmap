@@ -64,6 +64,15 @@ def _run_extraction(settings: config.Settings, session_id: int) -> None:
         conn.close()
 
 
+SIGNAL_LABELS = {
+    "error_corrected": "纠错——你原来的做法被推翻了",
+    "stuck_then_solved": "卡住之后通了",
+    "self_derived": "你自己推出来的",
+    "transferable": "能迁移到别的题",
+    "context_only": "只是聊到过",
+}
+
+
 SEED_SUBJECTS = [
     ("math", "高等数学", "同济《高等数学》上下册 + 考研数学一的范围"),
     ("python", "Python", "从语法到工程习惯"),
@@ -79,6 +88,10 @@ class TurnIn(BaseModel):
     text: str = ""
     extract: bool = True
     image_paths: list[str] = Field(default_factory=list)
+
+
+class TierIn(BaseModel):
+    tier: str
 
 
 class TreeIn(BaseModel):
@@ -136,6 +149,7 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
             "subject": subject,
             "stats": store.subject_stats(conn, int(subject["id"])),
             "embed_status": embed.status(settings),
+            "card_tier": cards_svc.get_tier(conn),
         }
         ctx.update(extra)
         return ctx
@@ -269,7 +283,15 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
         return TEMPLATES.TemplateResponse(
             request,
             "card.html",
-            page_ctx(request, conn, "cards", subj, card=card, session=session),
+            page_ctx(
+                request,
+                conn,
+                "cards",
+                subj,
+                card=card,
+                session=session,
+                signal_label=SIGNAL_LABELS.get(card.get("signal") or "", ""),
+            ),
         )
 
     @app.get("/materials", response_class=HTMLResponse)
@@ -369,6 +391,35 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
         if card is None:
             raise HTTPException(404, "卡片不存在")
         return {"ok": True, "card": card}
+
+    @app.get("/api/config/card_tier")
+    def api_get_tier(conn=Depends(get_conn)):
+        return {"tier": cards_svc.get_tier(conn)}
+
+    @app.post("/api/config/card_tier")
+    def api_set_tier(payload: TierIn, conn=Depends(get_conn)):
+        try:
+            return {"tier": cards_svc.set_tier(conn, payload.tier)}
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.post("/api/cards/discard-drafts")
+    def api_discard_drafts(
+        subject_id: int | None = None,
+        session_id: int | None = None,
+        conn=Depends(get_conn),
+    ):
+        sql = "UPDATE card SET status = 'deleted', updated_at = ? WHERE status = 'draft'"
+        params: list[Any] = [db.utcnow()]
+        if subject_id is not None:
+            sql += " AND subject_id = ?"
+            params.append(subject_id)
+        if session_id is not None:
+            sql += " AND session_id = ?"
+            params.append(session_id)
+        with conn:
+            cur = conn.execute(sql, params)
+        return {"ok": True, "discarded": cur.rowcount}
 
     @app.post("/api/cards/{card_id}/discard")
     def api_discard_card(card_id: int, conn=Depends(get_conn)):

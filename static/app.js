@@ -351,19 +351,9 @@ function draftCard(card) {
   const title = document.createElement('div');
   title.className = 'draft-title';
   title.textContent = card.title;
-  const meta = document.createElement('div');
-  meta.className = 'draft-meta';
-  const tags = (card.tags || []).join(' / ');
-  meta.textContent = (card.card_type === 'move' ? '招式卡' : '理解卡')
-    + (tags ? ' · ' + tags : '')
-    + (card.source_kind === 'self' ? ' · 自己拿下' : '');
-  wrap.append(title, meta);
-  if (card.trigger_text) {
-    const trig = document.createElement('div');
-    trig.className = 'draft-trigger';
-    trig.textContent = '触发：' + card.trigger_text;
-    wrap.appendChild(trig);
-  }
+  const essence = document.createElement('div');
+  essence.className = 'draft-essence';
+  essence.textContent = card.trigger_text || card.intuition || card.boundary || '';
   const actions = document.createElement('div');
   actions.className = 'draft-actions';
   const keep = document.createElement('button');
@@ -371,21 +361,24 @@ function draftCard(card) {
   keep.textContent = '记下';
   keep.addEventListener('click', () => confirmCard(card.id));
   const look = document.createElement('a');
-  look.className = 'btn btn-small';
+  look.className = 'btn btn-small ghost';
   look.href = '/card/' + card.id;
-  look.textContent = '看看';
+  look.textContent = '全文';
   const drop = document.createElement('button');
-  drop.className = 'btn btn-small ghost';
-  drop.textContent = '丢弃';
+  drop.className = 'draft-x';
+  drop.title = '丢弃';
+  drop.textContent = '×';
   drop.addEventListener('click', () => discardCard(card.id));
   actions.append(keep, look, drop);
-  wrap.appendChild(actions);
+  wrap.append(title, essence, actions);
   return wrap;
 }
 
 function renderDrafts(drafts) {
   const panel = document.getElementById('drafts-panel');
   if (!panel) return;
+  const counter = document.getElementById('draft-count');
+  if (counter) counter.textContent = String(drafts.length);
   panel.innerHTML = '';
   if (!drafts.length) {
     const p = document.createElement('p');
@@ -396,6 +389,24 @@ function renderDrafts(drafts) {
   }
   drafts.forEach((card) => panel.appendChild(draftCard(card)));
   renderMath(panel);
+}
+
+async function discardAllDrafts(subjectId) {
+  if (!window.confirm('把所有待确认的卡都丢弃？')) return;
+  try {
+    await fetch('/api/cards/discard-drafts?subject_id=' + subjectId, { method: 'POST' });
+    window.location.reload();
+  } catch (err) {
+    alert('操作失败：' + err.message);
+  }
+}
+
+async function setTier(tier) {
+  try {
+    await postJSON('/api/config/card_tier', { tier });
+  } catch (err) {
+    alert('设置失败：' + err.message);
+  }
 }
 
 // ── 会话 / 卡片动作 ─────────────────────────────────────

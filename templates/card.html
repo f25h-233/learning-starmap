@@ -11,20 +11,31 @@
       {% if card.source_kind == 'self' %}<span class="chip self">自己拿下</span>{% else %}<span class="chip">借外物</span>{% endif %}
     </div>
 
-    {% if card.card_type == 'move' %}
-      <div class="field"><b>触发</b>{{ card.trigger_text or '—' }}</div>
-      <div class="field"><b>动作</b>{{ card.action or '—' }}</div>
-      <div class="field"><b>产物</b>{{ card.product or '—' }}</div>
-      <div class="field"><b>层级</b>{{ {'upper': '上层：要把东西弄成什么形状', 'middle': '中层：选哪条路', 'lower': '下层：具体那一步怎么落笔'}.get(card.layer, '—') }}</div>
-      <div class="field"><b>失效</b>{{ card.failure or '—' }}</div>
-    {% else %}
-      <div class="field"><b>直觉</b>{{ card.intuition or '—' }}</div>
-      <div class="field"><b>出身</b>{{ card.lineage or '—' }}</div>
-      <div class="field"><b>边界</b>{{ card.boundary or '—' }}</div>
+    {% if card.signal and card.signal != 'context_only' %}
+    <div class="why">为什么记它：{{ signal_label }}{% if card.value_reason %} · {{ card.value_reason }}{% endif %}</div>
     {% endif %}
 
-    {% if card.forces %}<div class="field"><b>为什么难</b>{{ card.forces }}</div>{% endif %}
-    {% if card.resulting_context %}<div class="field"><b>用了之后</b>{{ card.resulting_context }}</div>{% endif %}
+    {% if card.card_type == 'move' %}
+      <div class="field key"><b>触发</b>{{ card.trigger_text or '—' }}</div>
+      <div class="field key"><b>动作</b>{{ card.action or '—' }}</div>
+      <details class="more">
+        <summary>其余字段</summary>
+        <div class="field"><b>产物</b>{{ card.product or '—' }}</div>
+        <div class="field"><b>层级</b>{{ {'upper': '上层：要把东西弄成什么形状', 'middle': '中层：选哪条路', 'lower': '下层：具体那一步怎么落笔'}.get(card.layer, '—') }}</div>
+        <div class="field"><b>失效</b>{{ card.failure or '—' }}</div>
+        {% if card.forces %}<div class="field"><b>为什么难</b>{{ card.forces }}</div>{% endif %}
+        {% if card.resulting_context %}<div class="field"><b>用了之后</b>{{ card.resulting_context }}</div>{% endif %}
+      </details>
+    {% else %}
+      <div class="field key"><b>直觉</b>{{ card.intuition or '—' }}</div>
+      <div class="field key"><b>边界</b>{{ card.boundary or '—' }}</div>
+      <details class="more">
+        <summary>其余字段</summary>
+        <div class="field"><b>出身</b>{{ card.lineage or '—' }}</div>
+        {% if card.forces %}<div class="field"><b>为什么难</b>{{ card.forces }}</div>{% endif %}
+        {% if card.resulting_context %}<div class="field"><b>用了之后</b>{{ card.resulting_context }}</div>{% endif %}
+      </details>
+    {% endif %}
 
     <div class="field"><b>标签</b>{% for t in card.tags %}<span class="chip ghost">{{ t }}</span>{% else %}—{% endfor %}</div>
 

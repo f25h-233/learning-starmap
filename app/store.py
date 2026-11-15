@@ -450,6 +450,9 @@ CARD_COLUMNS = (
     "message_id",
     "problem_id",
     "model",
+    "signal",
+    "value_score",
+    "value_reason",
 )
 
 
@@ -532,6 +535,18 @@ def session_cards(conn, session_id: int, statuses: Sequence[str] = ("draft",)) -
     for card in result:
         card["tags"] = parse_tags(card.get("tags"))
     return result
+
+
+def existing_card_titles(conn, subject_id: int, limit: int = 40) -> list[str]:
+    return [
+        r["title"]
+        for r in rows(
+            conn,
+            "SELECT title FROM card WHERE subject_id = ? AND status IN ('active','draft') "
+            "ORDER BY created_at DESC LIMIT ?",
+            (subject_id, limit),
+        )
+    ]
 
 
 def list_cards(
