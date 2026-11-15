@@ -173,10 +173,18 @@ function bindComposer(sessionId) {
     const body = document.createElement('div');
     body.className = 'msg-body';
     body.dataset.streaming = '1';
-    article.append(details, body);
+    const pending = document.createElement('div');
+    pending.className = 'pending';
+    const started = performance.now();
+    pending.textContent = '思考中…';
+    const ticker = setInterval(() => {
+      const seconds = Math.round((performance.now() - started) / 1000);
+      pending.textContent = '思考中… ' + seconds + 's';
+    }, 1000);
+    article.append(details, body, pending);
     messagesEl.appendChild(article);
     scrollDown(true);
-    return { article, details, summary, reasoningBody, body };
+    return { article, details, summary, reasoningBody, body, pending, ticker };
   }
 
   async function stream(sessionId2, text, imagePaths, ui) {
@@ -237,6 +245,7 @@ function bindComposer(sessionId) {
 
     busy = true;
     sendBtn.disabled = true;
+    let ui = null;
     const localFiles = files.slice();
     const baseline = window.STARMAP_DRAFT_COUNT || 0;
 
@@ -257,17 +266,27 @@ function bindComposer(sessionId) {
       textarea.value = '';
       setHint('');
 
-      const ui = appendAssistantSkeleton();
+      ui = appendAssistantSkeleton();
       let finished = false;
       let errMessage = '';
 
+      const settle = () => {
+        if (ui.pending) {
+          clearInterval(ui.ticker);
+          ui.pending.remove();
+          ui.pending = null;
+        }
+      };
+
       await stream(sessionId, text, imagePaths, (evt) => {
         if (evt.type === 'reasoning' && evt.delta) {
+          settle();
           ui.details.hidden = false;
           ui.details.open = true;
           ui.reasoningBody.textContent += evt.delta;
           scrollDown(false);
         } else if (evt.type === 'content' && evt.delta) {
+          settle();
           if (ui.body.dataset.streaming === '1') {
             ui.body.dataset.streaming = '0';
             ui.body.textContent = '';
@@ -275,6 +294,7 @@ function bindComposer(sessionId) {
           ui.body.textContent += evt.delta;
           scrollDown(false);
         } else if (evt.type === 'done') {
+          settle();
           finished = true;
           const seconds = Math.max(1, Math.round((evt.elapsed_ms || 0) / 1000));
           if (ui.reasoningBody.textContent.trim()) {
@@ -307,6 +327,7 @@ function bindComposer(sessionId) {
     } catch (err) {
       setHint('出错了：' + err.message, true);
     } finally {
+      if (ui && ui.ticker) clearInterval(ui.ticker);
       busy = false;
       sendBtn.disabled = false;
       textarea.focus();

@@ -110,6 +110,8 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
   padding: 10px 14px;
 }
 .msg-meta { font-size: 11px; color: var(--muted); }
+.pending { color: var(--muted); font-size: 13px; animation: pending-pulse 1.4s ease-in-out infinite; }
+@keyframes pending-pulse { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
 
 .msg-images { display: flex; gap: 8px; flex-wrap: wrap; }
 .msg-images img {
