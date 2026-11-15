@@ -684,3 +684,58 @@ def subject_stats(conn, subject_id: int) -> dict:
         "sessions": int(scalar(conn, "SELECT COUNT(*) FROM session WHERE subject_id = ?", (subject_id,), 0)),
         "materials": int(scalar(conn, "SELECT COUNT(*) FROM material WHERE subject_id = ?", (subject_id,), 0)),
     }
+
+
+# ── 短词兜底：FTS5 的 trigram 索引不到 3 字以下的词，中文两面夹击 ──────────
+# 「极限」「导数」「积分」都是两个字，正是最常搜的词。这类查询走 LIKE。
+
+
+def like_search_nodes(
+    conn, query: str, *, subject_id: int | None = None, limit: int = 20
+) -> list[dict]:
+    q = (query or "").strip()
+    if not q:
+        return []
+    pattern = f"%{q}%"
+    sql = (
+        "SELECT *, CASE WHEN title LIKE ? THEN 0 ELSE 1 END AS _rank FROM node "
+        "WHERE status = 'active' AND (title LIKE ? OR COALESCE(summary, '') LIKE ?)"
+    )
+    params: list[Any] = [pattern, pattern, pattern]
+    if subject_id is not None:
+        sql += " AND subject_id = ?"
+        params.append(subject_id)
+    sql += " ORDER BY _rank, depth, sort_order, id LIMIT ?"
+    params.append(limit)
+    return rows(conn, sql, params)
+
+
+def like_search_cards(
+    conn,
+    query: str,
+    *,
+    subject_id: int | None = None,
+    statuses: Sequence[str] = ("active",),
+    limit: int = 20,
+) -> list[dict]:
+    q = (query or "").strip()
+    if not q or not statuses:
+        return []
+    pattern = f"%{q}%"
+    marks = ",".join("?" for _ in statuses)
+    sql = (
+        "SELECT *, CASE WHEN title LIKE ? THEN 0 ELSE 1 END AS _rank FROM card "
+        f"WHERE status IN ({marks}) "
+        "AND (title LIKE ? OR COALESCE(trigger_text, '') LIKE ? OR COALESCE(action, '') LIKE ? "
+        "OR COALESCE(product, '') LIKE ?)"
+    )
+    params: list[Any] = [pattern, *statuses, pattern, pattern, pattern, pattern]
+    if subject_id is not None:
+        sql += " AND subject_id = ?"
+        params.append(subject_id)
+    sql += " ORDER BY _rank, created_at DESC LIMIT ?"
+    params.append(limit)
+    result = rows(conn, sql, params)
+    for card in result:
+        card["tags"] = parse_tags(card.get("tags"))
+    return result

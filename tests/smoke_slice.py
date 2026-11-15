@@ -106,13 +106,14 @@ def main() -> int:
     session_id = session_resp.json()["session_id"]
     turn = client.post(
         f"/api/chat/{session_id}/turn",
-        json={"text": "lim(x→0) sin x / x 怎么做？我直接把 0 代进去了，得到 0/0。", "extract": True},
+        json={"text": "lim(x→0) sin x / x 怎么做？我直接把 0 代进去了，得到 0/0。", "extract": False},
     )
     check("POST turn 200", turn.status_code == 200, turn.text[:800])
     payload = turn.json()
     check("助手有回复", bool(payload.get("message", {}).get("content")), str(payload)[:300])
-    check("抽卡没报错", "extraction_error" not in payload, str(payload.get("extraction_error")))
-    extraction = payload.get("extraction") or {}
+    extract_resp = client.post(f"/api/sessions/{session_id}/extract")
+    check("POST extract 200", extract_resp.status_code == 200, extract_resp.text[:500])
+    extraction = extract_resp.json() if extract_resp.status_code == 200 else {}
     cards = extraction.get("cards") or []
     check("抽出了至少一张卡", len(cards) >= 1, str(extraction))
 

@@ -52,6 +52,11 @@ def search_cards(
     query = (query or "").strip()
     if not query:
         return []
+    # trigram 索引不到 3 字以下的词，而「极限」「导数」正好是两个字的常客
+    if len(query) < 3:
+        return store.like_search_cards(
+            conn, query, subject_id=subject_id, statuses=statuses, limit=limit
+        )
 
     keyword_hits = [f"card:{rowid}" for rowid, _score in store.fts_search_cards(conn, query, limit * 3)]
     vector_hits = [
@@ -93,6 +98,9 @@ def search_nodes(
     query = (query or "").strip()
     if not query:
         return []
+    if len(query) < 3:
+        return store.like_search_nodes(conn, query, subject_id=subject_id, limit=limit)
+
     keyword_hits = [f"node:{rowid}" for rowid, _score in store.fts_search_nodes(conn, query, limit * 3)]
     vector_hits = [
         key for key, _distance in embed.search(conn, settings, query, k=limit * 3) if key.startswith("node:")

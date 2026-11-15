@@ -6,11 +6,12 @@
 from __future__ import annotations
 
 import os
+import sys
 import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -25,6 +26,17 @@ from .services import tree as tree_svc
 
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATES = Jinja2Templates(directory=str(ROOT / "templates"))
+
+def _run_extraction(settings: config.Settings, session_id: int) -> None:
+    """后台抽卡：答完先回，卡慢慢长。用自己的连接——请求那条已经关了。"""
+    conn = db.connect(settings.db_path)
+    try:
+        cards_svc.extract_from_turn(conn, settings, session_id)
+    except Exception as exc:  # 抽卡失败不能影响已经发出去的答案
+        print(f"[extract] 会话 {session_id} 抽卡失败：{exc}", file=sys.stderr)
+    finally:
+        conn.close()
+
 
 SEED_SUBJECTS = [
     ("math", "高等数学", "同济《高等数学》上下册 + 考研数学一的范围"),
@@ -283,7 +295,12 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
         return {"session_id": session_id}
 
     @app.post("/api/chat/{session_id}/turn")
-    def api_turn(session_id: int, payload: TurnIn, conn=Depends(get_conn)):
+    def api_turn(
+        session_id: int,
+        payload: TurnIn,
+        background: BackgroundTasks,
+        conn=Depends(get_conn),
+    ):
         if not payload.text.strip() and not payload.image_paths:
             raise HTTPException(400, "空的输入")
         try:
@@ -299,11 +316,17 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
 
         response: dict[str, Any] = {"ok": True, **result}
         if payload.extract:
-            try:
-                response["extraction"] = cards_svc.extract_from_turn(conn, settings, session_id)
-            except Exception as exc:  # 抽卡失败不能影响聊天本身
-                response["extraction_error"] = str(exc)
+            # 抽卡丢到后台：用户先看到答案，卡晚几秒出现在右栏
+            background.add_task(_run_extraction, settings, session_id)
+            response["extraction"] = "pending"
         return response
+
+    @app.get("/api/sessions/{session_id}/cards")
+    def api_session_cards(session_id: int, conn=Depends(get_conn)):
+        return {
+            "drafts": store.session_cards(conn, session_id, statuses=("draft",)),
+            "active": store.session_cards(conn, session_id, statuses=("active",)),
+        }
 
     @app.post("/api/sessions/{session_id}/extract")
     def api_extract(session_id: int, conn=Depends(get_conn)):

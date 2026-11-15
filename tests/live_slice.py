@@ -96,7 +96,7 @@ def main() -> int:
     print("\n③ 聊一轮（真模型）")
     session_id = client.post("/api/sessions", json={"subject_id": math_id, "title": "洛必达"}).json()["session_id"]
     t0 = time.time()
-    turn = client.post(f"/api/chat/{session_id}/turn", json={"text": QUESTION, "extract": True})
+    turn = client.post(f"/api/chat/{session_id}/turn", json={"text": QUESTION, "extract": False})
     if turn.status_code != 200:
         print("  失败：", turn.text[:1500])
         return 1

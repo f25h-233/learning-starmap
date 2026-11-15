@@ -61,7 +61,8 @@ function bindComposer(sessionId) {
         if (!res.ok) throw new Error(await res.text());
         imagePaths.push((await res.json()).path);
       }
-      setHint('正在回答，随后会自动判断这轮值不值得记卡（可能要几十秒）…');
+      setHint('正在回答…');
+      sessionStorage.setItem('starmap:pending:' + sessionId, String(window.STARMAP_DRAFT_COUNT || 0));
       await postJSON('/api/chat/' + sessionId + '/turn', { text: text, extract: true, image_paths: imagePaths });
       window.location.reload();
     } catch (err) {
@@ -147,3 +148,91 @@ async function uploadMaterial(event, subjectId) {
     setHint('上传失败：' + err.message, true);
   }
 }
+
+// ── 行内标记：**加粗** 和 `代码`。纯 DOM 构造，不碰 innerHTML ──────────
+function applyInlineMarkdown(el) {
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const parent = node.parentElement;
+      if (!parent) return NodeFilter.FILTER_REJECT;
+      if (parent.closest('pre, code, .katex, script, style')) return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  nodes.forEach((node) => {
+    const text = node.nodeValue || '';
+    if (!/\*\*[^*]+\*\*|`[^`]+`/.test(text)) return;
+    const frag = document.createDocumentFragment();
+    const re = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+    let last = 0;
+    let match;
+    while ((match = re.exec(text)) !== null) {
+      if (match.index > last) frag.appendChild(document.createTextNode(text.slice(last, match.index)));
+      const token = match[0];
+      const tag = token.startsWith('**') ? 'strong' : 'code';
+      const el2 = document.createElement(tag);
+      el2.textContent = token.startsWith('**') ? token.slice(2, -2) : token.slice(1, -1);
+      frag.appendChild(el2);
+      last = match.index + token.length;
+    }
+    if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+    node.parentNode.replaceChild(frag, node);
+  });
+}
+
+// ── 公式渲染：只处理 $...$ / $$...$$ / \(...\) / \[...\] ───────────
+function renderMath(root) {
+  if (typeof renderMathInElement !== 'function') return;
+  const targets = (root || document).querySelectorAll(
+    '.msg-body, .field, .summary, .draft-title, .draft-trigger, .node-title, .card-item-head a'
+  );
+  targets.forEach((el) => {
+    try {
+      applyInlineMarkdown(el);
+      renderMathInElement(el, {
+        delimiters: [
+          { left: '$$', right: '$$', display: true },
+          { left: '$', right: '$', display: false },
+          { left: '\(', right: '\)', display: false },
+          { left: '\[', right: '\]', display: true },
+        ],
+        throwOnError: false,
+        ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'],
+      });
+    } catch (err) { /* 渲染失败就保留原文，不影响阅读 */ }
+  });
+}
+
+// ── 抽卡是后台跑的：答完先回，卡晚一点出现 ─────────────
+async function pollDrafts(sessionId, baseline) {
+  const key = 'starmap:pending:' + sessionId;
+  setHint('答案已到，正在后台抽卡…');
+  for (let i = 0; i < 20; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    try {
+      const res = await fetch('/api/sessions/' + sessionId + '/cards');
+      if (!res.ok) continue;
+      const data = await res.json();
+      if ((data.drafts || []).length > baseline) {
+        sessionStorage.removeItem(key);
+        window.location.reload();
+        return;
+      }
+    } catch (err) { /* 网络抖动继续等 */ }
+  }
+  sessionStorage.removeItem(key);
+  setHint('抽卡还没回来，过会儿刷新看看');
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  renderMath(document);
+  const sessionId = window.STARMAP_SESSION_ID;
+  if (!sessionId) return;
+  const key = 'starmap:pending:' + sessionId;
+  const baseline = sessionStorage.getItem(key);
+  if (baseline !== null) {
+    pollDrafts(sessionId, parseInt(baseline, 10) || 0);
+  }
+});

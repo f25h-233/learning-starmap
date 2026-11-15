@@ -95,6 +95,8 @@
 
 {% block scripts %}
 <script>
+  window.STARMAP_SESSION_ID = {{ session.id }};
+  window.STARMAP_DRAFT_COUNT = {{ drafts | length }};
   bindComposer({{ session.id }});
 </script>
 {% endblock %}

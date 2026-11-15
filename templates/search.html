@@ -11,7 +11,7 @@
   </form>
   <p class="muted small">
     两路检索融合：关键词（FTS5 trigram）+ 向量（{{ embed_status.model }}）。
-    {% if not embed_status.available %}当前向量路不可用，只有关键词路；两个字以下的词在 trigram 里查不到。{% endif %}
+    {% if not embed_status.available %}当前向量路不可用，只有关键词路（两字以内走 LIKE 兜底）。{% endif %}
   </p>
 
   {% if q %}
