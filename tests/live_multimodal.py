@@ -42,7 +42,7 @@ def main() -> int:
     settings = load_settings(ROOT / "config.local.toml")
     client = TestClient(create_app(settings))
     print(f"临时目录：{TMP}")
-    print(f"vision 模型：{settings.model_label('vision')}")
+    print(f"模型：{settings.model_label('chat')}")
 
     print("\n① 上传扫描版 PDF")
     with PDF.open("rb") as fh:

@@ -83,7 +83,6 @@ chat = "mock:mock"
 tree = "mock:mock"
 extract = "mock:mock"
 grade = "mock:mock"
-vision = "mock:mock"
 
 [embed]
 enabled = false

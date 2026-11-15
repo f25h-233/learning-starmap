@@ -6,7 +6,9 @@
 # 三条设计约束（设计文档 §5）：
 #   1. 模型名是配置项，代码里不写死任何模型；
 #   2. 每个任务可以挂一串候选模型，主模型失败时按序退下一个；
-#   3. 按任务分流：聊天 / 生成树 / 抽卡 / 判分 / 视觉 可以用不同的模型。
+#   3. 按任务分流：聊天 / 生成树 / 抽卡 / 判分可以各用各的模型（不强求）。
+#      注意：**没有单独的「视觉模型」**——2026 年主流模型都是原生的多模态，
+#      图片和文本一样是普通输入，直接放进 messages 的 content 里就行。
 
 [app]
 host = "127.0.0.1"      # 想用手机访问就改成 0.0.0.0（注意只在局域网里）
@@ -46,7 +48,6 @@ chat    = ["deepseek:deepseek-chat", "siliconflow:deepseek-ai/DeepSeek-V4.1-Flas
 tree    = ["deepseek:deepseek-chat"]
 extract = ["deepseek:deepseek-chat"]
 grade   = ["deepseek:deepseek-chat"]
-vision  = ["siliconflow:Qwen/Qwen3-VL-30B-A3B-Instruct"]
 
 # ── 本地嵌入 ─────────────────────────────────────────────────────────
 # 嵌入必须本地跑。没装 Ollama 也能用——检索会自动退化成 FTS5 关键词路。

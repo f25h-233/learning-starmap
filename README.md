@@ -46,17 +46,14 @@ base_url = "https://api.commandcode.ai/provider/v1"
 api_key = "user_..."           # 也可用 api_key_env / api_key_file
 # proxy = "http://127.0.0.1:7892"   # 需要本地代理时填；直连留空
 
-[providers.siliconflow]
-kind = "openai"
-base_url = "https://api.siliconflow.cn/v1"
-api_key_file = "C:/Users/qwe13/.claude/toolkit/.cache/siliconflow.key"
-
 [task_models]                  # 任务 → 模型；数组 = 主 + 备，按序退
 chat    = ["commandcode:deepseek/deepseek-v4.1-flash", "commandcode:deepseek/deepseek-v4.1-flash-fast"]
 tree    = ["commandcode:deepseek/deepseek-v4.1-flash"]
 extract = ["commandcode:deepseek/deepseek-v4.1-flash"]
-vision  = ["siliconflow:Qwen/Qwen3-VL-30B-A3B-Instruct"]   # 看图的活单独分流
 ```
+
+**没有 `vision` 这一档**：2026 年的主流模型本来就是原生多模态，图片和文本是同一种输入，
+直接放进 `messages` 的 content 里即可，不需要再挑一个「视觉模型」。
 
 要换厂商就加一个 `[providers.xxx]`，再把 `[task_models]` 指过去。**代码里没有任何模型字面量**，
 也没有写死某家协议——只要它是 OpenAI 兼容的 `/chat/completions` 就能用。
@@ -68,8 +65,10 @@ vision  = ["siliconflow:Qwen/Qwen3-VL-30B-A3B-Instruct"]   # 看图的活单独�
 - 有文字层（PDF / Markdown / txt）→ 文本作为 content part 发过去；
 - 扫描件（只有图）→ 状态记 `scanned`，**直接把页图作为 content part 发过去**。
 
+两者走的是**同一个模型、同一个接口**。
+
 `app/services/materials.py:material_parts()` 干的就这一件事：一份材料 → 一串
-OpenAI 兼容的内容块。`services/tree.py` 收集这些块；**只要里面有图，就自动换成 `vision` 那条模型**。
+OpenAI 兼容的内容块。`services/tree.py` 把它们和提示词拼进同一条消息。
 
 用真实教材建树（同济高数上册第八版，纯扫描件实测）：
 
@@ -79,7 +78,7 @@ curl -X POST http://127.0.0.1:8765/api/tree/build   -H "Content-Type: applicatio
 
 `pages` 是「读哪几页的图」——这本书的目录在 12–16 页。不需要先把它们转成文字。
 
-聊天同理：输入框可以「附图」或直接**粘图**，有图时自动走 vision 模型。
+聊天同理：输入框可以「附图」或直接**粘图**，图片作为 content part 和文字一起进去。
 
 ## 嵌入（可选）
 

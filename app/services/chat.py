@@ -102,10 +102,9 @@ def send_turn(
         content: Any = [{"type": "text", "text": text}] + parts
         messages[-1] = {"role": "user", "content": content}
 
-    # 有图就走能看图的模型：文本和图片对它是等价的输入，不需要先转写
-    task = "vision" if parts else "chat"
+    # 文本和图片对模型是等价的输入，同一条消息、同一个模型，不另开「视觉」通道
     result = complete(
-        task,
+        "chat",
         messages,
         settings,
         temperature=0.6 if temperature is None else temperature,

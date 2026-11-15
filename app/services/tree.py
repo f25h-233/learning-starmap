@@ -32,15 +32,13 @@ MATERIAL_NOTE = (
 )
 
 
-def _gather_parts(settings: Settings, materials: Iterable[dict], pages: str | None) -> tuple[list[dict], bool]:
+def _gather_parts(settings: Settings, materials: Iterable[dict], pages: str | None) -> list[dict]:
     """材料 → 消息内容块。文本材料给文本，扫描件给扫描页的图，两者一视同仁。"""
     parts: list[dict] = []
-    has_image = False
     for material in materials:
-        material_parts_list, is_image = material_parts(settings, material, pages=pages)
+        material_parts_list, _is_image = material_parts(settings, material, pages=pages)
         parts.extend(material_parts_list)
-        has_image = has_image or is_image
-    return parts, has_image
+    return parts
 
 
 def _validate(data: Any) -> None:
@@ -167,11 +165,8 @@ def build_tree(
         raise ValueError(f"学科不存在：{subject_id}")
 
     materials = store.materials_by_ids(conn, material_ids or [])
-    parts, has_image = _gather_parts(settings, materials, pages)
+    parts = _gather_parts(settings, materials, pages)
     mode = "material" if materials else "skeleton"
-
-    # 材料里有扫描页 → 换能看图的模型；纯文本材料仍走 tree 那条。
-    task = "vision" if has_image else "tree"
 
     prompt = prompts.render(
         "tree",
@@ -186,7 +181,7 @@ def build_tree(
             "subject_id": subject_id,
             "status": "running",
             "mode": mode,
-            "model": settings.model_label(task),
+            "model": settings.model_label("tree"),
             "material_ids": json.dumps(material_ids) if material_ids else None,
             "prompt_version": prompts.version("tree"),
             "created_at": utcnow(),
@@ -197,7 +192,7 @@ def build_tree(
     try:
         content = [{"type": "text", "text": prompt}, *parts]
         data, result = complete_json(
-            task,
+            "tree",
             [{"role": "user", "content": content}],
             settings,
             validate=_validate,
