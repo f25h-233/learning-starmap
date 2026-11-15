@@ -38,7 +38,7 @@
   <section class="chat-main">
     <div class="messages" id="messages">
       {% for m in messages %}
-      <article class="msg {{ m.role }}">
+      <article class="msg {{ m.role }}" data-message-id="{{ m.id }}">
         {% if m.reasoning %}
         <details class="reasoning">
           <summary>已思考{% if m.elapsed_s %}（用时 {{ m.elapsed_s }} 秒）{% endif %}</summary>
@@ -67,9 +67,19 @@
     </div>
 
     <form class="composer" id="composer">
+      <div class="marker-bar" id="marker-bar" hidden>
+        <span class="marker-tip">按住拖过要记的内容 · 滚轮调笔宽 <b id="marker-width">细（选字）</b></span>
+        <span class="marker-status" id="marker-status"></span>
+        <input type="text" id="marker-note" placeholder="补充一句（可选）">
+        <button type="button" class="btn btn-small" id="marker-eraser">橡皮</button>
+        <button type="button" class="btn btn-small" id="marker-undo">撤回</button>
+        <button type="button" class="btn btn-small ghost" id="marker-cancel">取消</button>
+        <button type="button" class="btn btn-small primary" id="marker-confirm">确认提交</button>
+      </div>
       <div class="composer-thumbs" id="composer-thumbs"></div>
       <textarea name="text" rows="2" placeholder="问点什么…可以直接粘图（Ctrl+Enter 发送）"></textarea>
       <div class="composer-actions">
+        <button type="button" class="btn btn-small" id="marker-btn" title="手动划重点：按住拖过高亮，滚轮调粗细">划重点</button>
         <label class="btn btn-small attach">附图
           <input type="file" id="image-input" accept="image/*" multiple hidden>
         </label>

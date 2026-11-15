@@ -342,6 +342,7 @@ function bindComposer(sessionId) {
   });
   textarea.focus();
   scrollDown(true);
+  setupMarker(sessionId);
 }
 
 // ── 待确认卡片 ──────────────────────────────────────────
@@ -484,3 +485,278 @@ async function uploadMaterial(event, subjectId) {
 document.addEventListener('DOMContentLoaded', () => {
   renderMath(document);
 });
+
+// ── 荧光笔：手动划重点的兜底通道 ─────────────────────────
+// 不是靠坐标猜文字：笔划驱动浏览器原生选区，文字由 caretRangeFromPoint 给出，
+// 高亮只是把选区的 rect 画出来。KaTeX 用它的 TeX annotation 还原，避免把渲染结果读成乱码。
+function setupMarker(sessionId) {
+  const btn = document.getElementById('marker-btn');
+  const bar = document.getElementById('marker-bar');
+  const messages = document.getElementById('messages');
+  const noteInput = document.getElementById('marker-note');
+  const widthLabel = document.getElementById('marker-width');
+  if (!btn || !bar || !messages) return;
+
+  let active = false;
+  let erasing = false;
+  let width = 16;
+  let strokes = [];
+  let draft = null;
+  let layer = null;
+  let preview = null;
+
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+  function ensureLayer() {
+    if (!layer) {
+      layer = document.createElement('div');
+      layer.className = 'marker-layer';
+      layer.addEventListener('click', onLayerClick);
+      messages.appendChild(layer);
+    }
+    return layer;
+  }
+
+  function ensurePreview() {
+    ensureLayer();
+    if (!preview) {
+      preview = document.createElement('div');
+      preview.className = 'marker-preview';
+      layer.appendChild(preview);
+    }
+    return preview;
+  }
+
+  function rectsOf(range) {
+    const base = messages.getBoundingClientRect();
+    const offset = messages.scrollTop;
+    return Array.from(range.getClientRects())
+      .filter((r) => r.width > 1 && r.height > 1)
+      .map((r) => ({ l: r.left - base.left, t: r.top - base.top + offset, w: r.width, h: r.height }));
+  }
+
+  function paint(host, rects, strokeIndex) {
+    host.innerHTML = '';
+    rects.forEach((r) => {
+      const div = document.createElement('div');
+      div.className = 'hl';
+      div.style.left = r.l + 'px';
+      div.style.top = r.t + 'px';
+      div.style.width = r.w + 'px';
+      div.style.height = r.h + 'px';
+      if (strokeIndex !== undefined) div.dataset.stroke = String(strokeIndex);
+      host.appendChild(div);
+    });
+  }
+
+  function paintPreview(rects) {
+    paint(ensurePreview(), rects);
+  }
+
+  function clearPreview() {
+    if (preview) preview.innerHTML = '';
+  }
+
+  function repaintStrokes() {
+    const host = ensureLayer();
+    host.querySelectorAll('.marker-stroke').forEach((el) => el.remove());
+    strokes.forEach((stroke, index) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'marker-stroke';
+      paint(wrap, stroke.rects, index);
+      host.insertBefore(wrap, preview || null);
+    });
+  }
+
+  function caretRange(x, y) {
+    return document.caretRangeFromPoint ? document.caretRangeFromPoint(x, y) : null;
+  }
+
+  // 细笔按指针位置选字；粗笔吸附到整行（取同一行块的最左/最右）
+  function pointFor(event) {
+    if (width < 28) return { x: event.clientX, y: event.clientY };
+    const el = document.elementFromPoint(event.clientX, event.clientY);
+    const body = el && el.closest ? el.closest('.msg-body') : null;
+    if (!body) return { x: event.clientX, y: event.clientY };
+    const box = body.getBoundingClientRect();
+    const x = event.clientX < box.left + box.width / 2 ? box.left + 1 : box.right - 1;
+    return { x, y: event.clientY };
+  }
+
+  function extractSelection(range) {
+    const holder = document.createElement('div');
+    holder.appendChild(range.cloneContents());
+    holder.querySelectorAll('.katex').forEach((el) => {
+      const tex = el.querySelector('annotation[encoding="application/x-tex"]');
+      if (tex && tex.textContent) {
+        el.replaceWith(document.createTextNode(' $' + tex.textContent.trim() + '$ '));
+      }
+    });
+    const images = Array.from(holder.querySelectorAll('img'))
+      .map((img) => img.getAttribute('src'))
+      .filter(Boolean);
+    const text = (holder.textContent || '')
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    return { text, images };
+  }
+
+  function messageIdOf(node) {
+    const el = node && node.nodeType === 1 ? node : node && node.parentElement;
+    const msg = el && el.closest ? el.closest('.msg') : null;
+    return msg ? Number(msg.dataset.messageId) || null : null;
+  }
+
+  function updateStatus() {
+    const chars = strokes.reduce((sum, s) => sum + s.text.length, 0);
+    btn.textContent = active ? '划重点中' : '划重点';
+    const status = document.getElementById('marker-status');
+    if (status) {
+      status.textContent = strokes.length ? '已划 ' + strokes.length + ' 段 / ' + chars + ' 字' : '';
+    }
+  }
+
+  function onDown(event) {
+    if (!active || erasing || event.button !== 0) return;
+    const body = event.target.closest && event.target.closest('.msg-body');
+    if (!body) return;
+    const point = pointFor(event);
+    const range = caretRange(point.x, point.y);
+    if (!range) return;
+    event.preventDefault();
+    draft = { anchorNode: range.startContainer, anchorOffset: range.startOffset, range: null, rects: [] };
+    ensurePreview();
+  }
+
+  function onMove(event) {
+    if (!draft) return;
+    const point = pointFor(event);
+    const range = caretRange(point.x, point.y);
+    if (!range) return;
+    const selection = window.getSelection();
+    selection.setBaseAndExtent(draft.anchorNode, draft.anchorOffset, range.startContainer, range.startOffset);
+    if (!selection.rangeCount) return;
+    const live = selection.getRangeAt(0);
+    if (live.collapsed) return;
+    draft.range = live.cloneRange();
+    draft.rects = rectsOf(live);
+    paintPreview(draft.rects);
+  }
+
+  function onUp() {
+    if (!draft) return;
+    if (draft.range && draft.rects.length) {
+      const selected = extractSelection(draft.range);
+      if (selected.text || selected.images.length) {
+        strokes.push({
+          text: selected.text,
+          images: selected.images,
+          messageId: messageIdOf(draft.range.commonAncestorContainer),
+          rects: draft.rects,
+        });
+        repaintStrokes();
+      }
+    }
+    draft = null;
+    clearPreview();
+    const selection = window.getSelection();
+    if (selection) selection.removeAllRanges();
+    updateStatus();
+  }
+
+  function onWheel(event) {
+    if (!active) return;
+    event.preventDefault();
+    width = clamp(width + (event.deltaY > 0 ? 6 : -6), 8, 64);
+    if (widthLabel) widthLabel.textContent = width < 28 ? '细（选字）' : '粗（整行）';
+  }
+
+  function onLayerClick(event) {
+    if (!erasing) return;
+    const target = event.target.closest('.hl');
+    if (!target) return;
+    const index = Number(target.dataset.stroke);
+    if (!Number.isNaN(index)) {
+      strokes.splice(index, 1);
+      repaintStrokes();
+      updateStatus();
+    }
+  }
+
+  function enter() {
+    active = true;
+    erasing = false;
+    bar.hidden = false;
+    messages.classList.add('marker-mode');
+    ensureLayer();
+    document.getElementById('marker-eraser').classList.remove('active');
+    updateStatus();
+  }
+
+  function exit() {
+    active = false;
+    erasing = false;
+    bar.hidden = true;
+    messages.classList.remove('marker-mode');
+    if (layer) {
+      layer.remove();
+      layer = null;
+      preview = null;
+    }
+    strokes = [];
+    draft = null;
+    const selection = window.getSelection();
+    if (selection) selection.removeAllRanges();
+    updateStatus();
+    if (noteInput) noteInput.value = '';
+  }
+
+  async function confirm() {
+    const texts = strokes.map((s) => s.text).filter(Boolean);
+    if (!texts.length) {
+      setHint('还没划到文字', true);
+      return;
+    }
+    const images = [...new Set(strokes.flatMap((s) => s.images || []))];
+    const messageId = strokes.map((s) => s.messageId).find(Boolean) || null;
+    setHint('正在根据你划的部分抽卡…');
+    try {
+      const result = await postJSON('/api/capture', {
+        session_id: sessionId,
+        text: texts.join('\n\n---\n\n'),
+        note: noteInput.value.trim(),
+        message_id: messageId,
+        images,
+      });
+      const cards = result.cards || [];
+      const data = await (await fetch('/api/sessions/' + sessionId + '/cards')).json();
+      renderDrafts(data.drafts || []);
+      setHint(cards.length ? '划的部分已变成 ' + cards.length + ' 张卡' : '这段没抽出卡（可能和已有重复）');
+      exit();
+    } catch (err) {
+      setHint('提交失败：' + err.message, true);
+    }
+  }
+
+  btn.addEventListener('click', () => (active ? exit() : enter()));
+  document.getElementById('marker-cancel').addEventListener('click', exit);
+  document.getElementById('marker-confirm').addEventListener('click', confirm);
+  document.getElementById('marker-undo').addEventListener('click', () => {
+    strokes.pop();
+    repaintStrokes();
+    updateStatus();
+  });
+  document.getElementById('marker-eraser').addEventListener('click', (event) => {
+    erasing = !erasing;
+    event.currentTarget.classList.toggle('active', erasing);
+    if (layer) layer.classList.toggle('erasing', erasing);
+  });
+  messages.addEventListener('mousedown', onDown);
+  window.addEventListener('mousemove', onMove);
+  window.addEventListener('mouseup', onUp);
+  messages.addEventListener('wheel', onWheel, { passive: false });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && active) exit();
+  });
+}

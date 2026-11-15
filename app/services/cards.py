@@ -53,6 +53,12 @@ TIERS: dict[str, dict] = {
     },
 }
 DEFAULT_TIER = "standard"
+
+MANUAL_NOTE = (
+    "【本次是用户亲手划出的重点】不要再用上面那套「值不值钱」的标准去拒绝——他已经替你判断过了。"
+    "请至少抽出 1 张卡，把这段里**能操作**的东西写下来（触发/动作/产物，或直觉/边界）。"
+    "只有这段确实没有任何可操作内容（纯叙述、纯定义）时，才返回空数组。"
+)
 VALID_SIGNALS = {"error_corrected", "stuck_then_solved", "self_derived", "transferable", "context_only"}
 
 
@@ -104,9 +110,9 @@ def _is_duplicate(conn, subject_id: int, card: dict) -> bool:
         (subject_id,),
     )
     for row in existing:
-        if _similar(card.get("title", ""), row.get("title") or "") >= 0.6:
+        if _similarity(card.get("title", ""), row.get("title") or "") >= 0.6:
             return True
-        if _similar(card.get("trigger_text", "") or "", row.get("trigger_text") or "") >= 0.72:
+        if _similarity(card.get("trigger_text", "") or "", row.get("trigger_text") or "") >= 0.72:
             return True
     return False
 
@@ -270,6 +276,8 @@ def extract_from_turn(
     *,
     messages: list[dict] | None = None,
     force: bool = False,
+    skip_value_filter: bool = False,
+    manual: bool = False,
 ) -> dict:
     session = store.get_session(conn, session_id)
     if session is None:
@@ -293,6 +301,7 @@ def extract_from_turn(
         node_list=_format_catalog(catalog),
         transcript=transcript,
         tier_note=TIERS[tier]["note"],
+        manual_note=MANUAL_NOTE if manual else "",
         existing_cards=chr(10).join(f"- {t}" for t in existing) if existing else "（还没有卡）",
     )
 
@@ -354,7 +363,9 @@ def extract_from_turn(
         card["signal"] = _pick_signal(raw.get("signal"))
         card["value_score"] = _pick_value(raw.get("value"))
         card["value_reason"] = clean_text(raw.get("value_reason"), 120) or None
-        if card["signal"] not in tier_cfg["signals"] or card["value_score"] < tier_cfg["min_value"]:
+        if not skip_value_filter and (
+            card["signal"] not in tier_cfg["signals"] or card["value_score"] < tier_cfg["min_value"]
+        ):
             skipped_signal += 1
             continue
         if _is_duplicate(conn, int(subject_id), card):

@@ -90,6 +90,13 @@ class TurnIn(BaseModel):
     image_paths: list[str] = Field(default_factory=list)
 
 
+class CaptureIn(BaseModel):
+    session_id: int
+    text: str = ""
+    note: str = ""
+    message_id: int | None = None
+
+
 class TierIn(BaseModel):
     tier: str
 
@@ -391,6 +398,43 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
         if card is None:
             raise HTTPException(404, "卡片不存在")
         return {"ok": True, "card": card}
+
+    @app.post("/api/capture")
+    def api_capture(payload: CaptureIn, conn=Depends(get_conn)):
+        """手动划重点兜底：用户自己圈出来的那段，按卡处理。"""
+        excerpt = payload.text.strip()
+        if not excerpt:
+            raise HTTPException(400, "没有划到任何内容")
+
+        anchor = payload.message_id
+        row = None
+        if anchor:
+            row = store.one(conn, "SELECT id FROM message WHERE id = ? AND session_id = ?", (anchor, payload.session_id))
+        if row is None:
+            last = store.one(
+                conn,
+                "SELECT id FROM message WHERE session_id = ? ORDER BY id DESC LIMIT 1",
+                (payload.session_id,),
+            )
+            anchor = int(last["id"]) if last else None
+
+        NL = chr(10)
+        transcript = "【用户自己在对话里划出的重点，请据此抽卡】" + NL + excerpt
+        if payload.note.strip():
+            transcript += NL + NL + "【用户补充说明】" + NL + payload.note.strip()
+
+        try:
+            return cards_svc.extract_from_turn(
+                conn,
+                settings,
+                payload.session_id,
+                messages=[{"id": anchor or 0, "role": "user", "content": transcript}],
+                force=True,
+                skip_value_filter=True,   # 用户亲手划的，价值判断已经做过了
+                manual=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(502, f"抽卡失败：{exc}") from exc
 
     @app.get("/api/config/card_tier")
     def api_get_tier(conn=Depends(get_conn)):

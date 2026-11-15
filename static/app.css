@@ -318,3 +318,41 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
 .more summary::before { content: '▸ '; }
 .more[open] summary::before { content: '▾ '; }
 .more .field { font-size: 13px; color: var(--muted); }
+
+/* ── 荧光笔（手动划重点） ─────────────────────────────── */
+.messages { position: relative; }
+
+.marker-bar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 8px 0 10px; margin-bottom: 6px;
+  border-bottom: 1px dashed var(--line);
+}
+.marker-tip { font-size: 12px; color: var(--muted); }
+.marker-tip b { color: var(--accent); font-weight: 600; }
+.marker-bar input[type=text] {
+  flex: 1; min-width: 160px; padding: 6px 10px; font: inherit; font-size: 13px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text);
+}
+.btn.active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+
+.marker-layer {
+  position: absolute; inset: 0;
+  pointer-events: none;
+  z-index: 5;
+}
+.marker-layer .hl {
+  position: absolute;
+  background: rgba(250, 204, 21, .42);
+  border-radius: 3px;
+  mix-blend-mode: multiply;
+}
+.marker-preview .hl { background: rgba(250, 204, 21, .28); }
+.marker-layer.erasing { pointer-events: auto; cursor: crosshair; }
+.marker-layer.erasing .hl { pointer-events: auto; }
+.marker-layer.erasing .hl:hover { background: rgba(239, 68, 68, .35); }
+
+.messages.marker-mode { cursor: url("data:image/svg+xml;charset=utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32'%3E%3Cpolygon points='12,2 20,2 20,22 16,31 12,22' fill='%23fbbf24' stroke='%2392400e' stroke-width='1.2'/%3E%3C/svg%3E") 16 31, crosshair; }
+.messages.marker-mode, .messages.marker-mode * { user-select: none; }
+.messages.marker-mode ::selection { background: transparent; }
+
+.marker-status { font-size: 12px; color: var(--accent); }

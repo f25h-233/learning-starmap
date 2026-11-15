@@ -45,6 +45,8 @@
 
 {{tier_note}}
 
+{{manual_note}}
+
 ### 学科
 
 {{subject_name}}
