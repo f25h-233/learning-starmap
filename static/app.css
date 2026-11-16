@@ -67,6 +67,47 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
   .rightbar { display: none; }
 }
 
+/* 手机：顶栏折成两行、会话列表变横条、聊天占满宽、相册/拍照按钮仍在输入框旁 */
+@media (max-width: 760px) {
+  .topbar-inner { gap: 8px; padding: 8px 10px; flex-wrap: wrap; }
+  .brand { font-size: 15px; }
+  .tabs {
+    order: 3; flex-basis: 100%;
+    overflow-x: auto; padding-bottom: 2px;
+  }
+  .tab { white-space: nowrap; padding: 4px 10px; }
+  .subject-switch { margin-left: auto; }
+  .subject-switch select { font-size: 13px; padding: 4px 8px; }
+
+  .page { padding: 8px 8px 12px; }
+  .chat-layout {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
+    height: calc(100vh - 128px);
+    height: calc(100dvh - 128px);
+    gap: 8px;
+  }
+  .sidebar { max-height: 108px; }
+  .sidebar-head { padding: 6px 10px; }
+  .session-list {
+    display: flex; gap: 6px;
+    overflow-x: auto; overflow-y: hidden;
+    padding: 6px;
+  }
+  .session-list li { flex: 0 0 auto; }
+  .session-list a { min-width: 120px; }
+  .sidebar-foot { display: none; }
+
+  .chat-main { min-height: 0; }
+  .messages { padding: 12px 10px; gap: 14px; }
+  .msg { max-width: 100%; }
+  .msg-images img { max-width: 120px; max-height: 120px; }
+  .composer { padding: 8px 10px; }
+  .composer textarea { font-size: 16px; }
+  .composer-actions { flex-wrap: wrap; gap: 8px; }
+  .marker-bar { flex-wrap: wrap; }
+}
+
 .sidebar, .rightbar, .panel {
   background: var(--surface);
   border: 1px solid var(--line);

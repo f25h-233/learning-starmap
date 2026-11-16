@@ -42,6 +42,19 @@ start.bat
 
 只想看它会做什么、不真杀不真起：`start.bat --dry-run`；不想自动开浏览器：`start.bat --no-browser`。
 
+### 手机 / Tailscale（tailnet 内，不暴露公网）
+
+服务只监听 `127.0.0.1`，用 **Tailscale Serve** 反代一个 tailnet 内 HTTPS 地址：
+
+```bash
+tailscale serve --bg 8765
+tailscale serve status
+```
+
+本机当前地址：<https://f15h.tail324373.ts.net/>。手机装 Tailscale、登录同一账号后直接打开；
+**不要用 `tailscale funnel`**（那会把服务暴露到公网）。手机端「附图」会调用系统相册/拍照选择器，
+图片先在浏览器里缩到长边 2048px（小图/截图不重编码）再上传；确认卡可以到「卡库 → 待确认」。
+
 第一次跑会自动建库、建两个学科（高等数学 / Python）。数据都在 `data/`：
 
 ```

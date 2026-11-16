@@ -17,6 +17,54 @@ async function postJSON(url, payload) {
   return res.json();
 }
 
+// ── 手机相册/拍照的图：长边最多 2048px 再上传 ────────────────
+// 1600px/q85 对截图够，但整页教材的小字会糊；2048px/q90 是清晰度与体积的折中。
+// 小图/截图（≤1.5MB 且长边 ≤2048）原样上传，不做二次编码。
+const IMAGE_MAX_SIDE = 2048;
+const IMAGE_KEEP_BYTES = 1.5 * 1024 * 1024;
+const IMAGE_JPEG_QUALITY = 0.9;
+
+function loadImageFile(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('decode failed')); };
+    img.src = url;
+  });
+}
+
+async function prepareImage(file) {
+  if (!file || !file.type || !file.type.startsWith('image/')) return file;
+  try {
+    const img = await loadImageFile(file);
+    const naturalMax = Math.max(img.naturalWidth, img.naturalHeight);
+    if (
+      file.size <= IMAGE_KEEP_BYTES &&
+      naturalMax <= IMAGE_MAX_SIDE &&
+      /^image\/(png|jpe?g|webp)$/i.test(file.type)
+    ) {
+      return file;
+    }
+    const scale = Math.min(1, IMAGE_MAX_SIDE / naturalMax);
+    const width = Math.max(1, Math.round(img.naturalWidth * scale));
+    const height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', IMAGE_JPEG_QUALITY));
+    if (!blob) return file;
+    const name = (file.name || 'image').replace(/\.[^.]+$/, '') + '.jpg';
+    return new File([blob], name, { type: 'image/jpeg' });
+  } catch (err) {
+    return file;  // 浏览器解不了（少见格式）就交给后端原样处理
+  }
+}
+
 // ── 行内标记：**加粗** / `代码`。纯 DOM 构造，不碰 innerHTML ──────────
 function applyInlineMarkdown(el) {
   const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
@@ -257,8 +305,9 @@ function bindComposer(sessionId) {
       const imagePaths = [];
       for (const file of localFiles) {
         setHint('上传图片…');
+        const prepared = await prepareImage(file);
         const fd = new FormData();
-        fd.append('file', file);
+        fd.append('file', prepared);
         const res = await fetch('/api/images', { method: 'POST', body: fd });
         if (!res.ok) throw new Error(await res.text());
         imagePaths.push((await res.json()).path);
