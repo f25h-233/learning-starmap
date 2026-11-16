@@ -129,6 +129,9 @@ function bindComposer(sessionId) {
   const form = document.getElementById('composer');
   if (!form) return;
   const textarea = form.querySelector('textarea');
+  if (textarea && window.matchMedia('(max-width: 760px)').matches) {
+    textarea.placeholder = '问点什么…可以附图或拍照';
+  }
   const fileInput = document.getElementById('image-input');
   const thumbs = document.getElementById('composer-thumbs');
   const sendBtn = document.getElementById('send-btn');
@@ -599,6 +602,28 @@ async function reindexEmbed(subjectId) {
 document.addEventListener('DOMContentLoaded', () => {
   renderMath(document);
 });
+
+// ── 手机端会话抽屉 ─────────────────────────────────────
+// 桌面端侧栏常驻；手机上它变成左滑抽屉，主画布只留当前会话。
+function setupSessionDrawer() {
+  const layout = document.querySelector('.chat-layout');
+  const openBtn = document.getElementById('session-drawer-btn');
+  const closeBtn = document.getElementById('session-drawer-close');
+  const backdrop = document.getElementById('session-drawer-backdrop');
+  if (!layout || !openBtn) return;
+  const setOpen = (open) => {
+    layout.classList.toggle('drawer-open', open);
+    document.body.classList.toggle('drawer-lock', open);
+  };
+  openBtn.addEventListener('click', () => {
+    setOpen(!layout.classList.contains('drawer-open'));
+  });
+  if (closeBtn) closeBtn.addEventListener('click', () => setOpen(false));
+  if (backdrop) backdrop.addEventListener('click', () => setOpen(false));
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') setOpen(false);
+  });
+}
 
 // ── 从搜索结果跳回来的那一轮：滚到它、闪一下 ─────────────
 function focusMessageFromQuery() {

@@ -6,8 +6,18 @@
   <aside class="sidebar">
     <div class="sidebar-head">
       <span>会话</span>
-      <button class="btn btn-small" onclick="newSession({{ subject.id }}, '{{ subject.slug }}')">新建</button>
+      <span class="sidebar-head-actions">
+        <button class="btn btn-small" onclick="newSession({{ subject.id }}, '{{ subject.slug }}')">新建</button>
+        <button class="icon-btn mobile-drawer-close" id="session-drawer-close" aria-label="关闭会话列表">×</button>
+      </span>
     </div>
+    <nav class="mobile-nav">
+      <a class="active" href="/chat?subject={{ subject.slug }}">聊天</a>
+      <a href="/tree?subject={{ subject.slug }}">树</a>
+      <a href="/cards?subject={{ subject.slug }}">卡库</a>
+      <a href="/materials?subject={{ subject.slug }}">材料</a>
+      <a href="/search?subject={{ subject.slug }}">搜索</a>
+    </nav>
     <ul class="session-list">
       {% for s in sessions %}
       <li>
@@ -40,6 +50,11 @@
   </aside>
 
   <section class="chat-main">
+    <div class="mobile-chat-head">
+      <button class="icon-btn" id="session-drawer-btn" aria-label="打开会话列表">☰</button>
+      <span class="mobile-chat-title">{{ session.title or '新会话' }}</span>
+      <button class="icon-btn" onclick="newSession({{ subject.id }}, '{{ subject.slug }}')" aria-label="新建会话">＋</button>
+    </div>
     <div class="messages" id="messages">
       {% for m in messages %}
       <article class="msg {{ m.role }}" data-message-id="{{ m.id }}">
@@ -130,6 +145,8 @@
       {% endfor %}
     {% endif %}
   </aside>
+
+  <div class="drawer-backdrop" id="session-drawer-backdrop"></div>
 </div>
 {% endblock %}
 
@@ -139,5 +156,6 @@
   window.STARMAP_DRAFT_COUNT = {{ drafts | length }};
   window.STARMAP_FOCUS_MSG = {{ focus_message_id | tojson }};
   bindComposer({{ session.id }});
+  setupSessionDrawer();
 </script>
 {% endblock %}

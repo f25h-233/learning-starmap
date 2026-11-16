@@ -67,46 +67,11 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
   .rightbar { display: none; }
 }
 
-/* 手机：顶栏折成两行、会话列表变横条、聊天占满宽、相册/拍照按钮仍在输入框旁 */
-@media (max-width: 760px) {
-  .topbar-inner { gap: 8px; padding: 8px 10px; flex-wrap: wrap; }
-  .brand { font-size: 15px; }
-  .tabs {
-    order: 3; flex-basis: 100%;
-    overflow-x: auto; padding-bottom: 2px;
-  }
-  .tab { white-space: nowrap; padding: 4px 10px; }
-  .subject-switch { margin-left: auto; }
-  .subject-switch select { font-size: 13px; padding: 4px 8px; }
-
-  .page { padding: 8px 8px 12px; }
-  .chat-layout {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto minmax(0, 1fr);
-    height: calc(100vh - 128px);
-    height: calc(100dvh - 128px);
-    gap: 8px;
-  }
-  .sidebar { max-height: 108px; }
-  .sidebar-head { padding: 6px 10px; }
-  .session-list {
-    display: flex; gap: 6px;
-    overflow-x: auto; overflow-y: hidden;
-    padding: 6px;
-  }
-  .session-list li { flex: 0 0 auto; }
-  .session-list a { min-width: 120px; }
-  .sidebar-foot { display: none; }
-
-  .chat-main { min-height: 0; }
-  .messages { padding: 12px 10px; gap: 14px; }
-  .msg { max-width: 100%; }
-  .msg-images img { max-width: 120px; max-height: 120px; }
-  .composer { padding: 8px 10px; }
-  .composer textarea { font-size: 16px; }
-  .composer-actions { flex-wrap: wrap; gap: 8px; }
-  .marker-bar { flex-wrap: wrap; }
-}
+.sidebar-head-actions { display: flex; gap: 6px; align-items: center; }
+.sidebar .mobile-drawer-close { display: none; }
+.mobile-chat-head { display: none; }
+.mobile-nav { display: none; }
+.drawer-backdrop { display: none; }
 
 .sidebar, .rightbar, .panel {
   background: var(--surface);
@@ -368,6 +333,7 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
   padding: 8px 0 10px; margin-bottom: 6px;
   border-bottom: 1px dashed var(--line);
 }
+.marker-bar[hidden] { display: none; }
 .marker-tip { font-size: 12px; color: var(--muted); }
 .marker-tip b { color: var(--accent); font-weight: 600; }
 .marker-bar input[type=text] {
@@ -396,7 +362,7 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
 .messages.marker-mode, .messages.marker-mode * { user-select: none; }
 .messages.marker-mode ::selection { background: transparent; }
 
-.marker-status { font-size: 12px; color: var(--accent); }
+.marker-status { font-size: 12px; color: var(--accent); white-space: nowrap; flex: 0 0 auto; }
 
 .icon-btn {
   width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center;
@@ -411,4 +377,111 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
 @keyframes msg-flash {
   0% { background: rgba(255, 205, 86, 0.45); }
   100% { background: transparent; }
+}
+
+/* 手机：DeepSeek 式内容优先 —— 会话进抽屉、聊天占满、输入浮起、工具按需出现 */
+@media (max-width: 760px) {
+  .topbar-inner { gap: 8px; padding: 8px 10px; flex-wrap: wrap; }
+  .brand { font-size: 15px; }
+  body.view-chat .tabs { display: none; }
+  .tabs {
+    order: 3; flex-basis: 100%;
+    overflow-x: auto; padding-bottom: 2px;
+  }
+  .tab { white-space: nowrap; padding: 4px 10px; }
+  .subject-switch { margin-left: auto; }
+  .subject-switch select { font-size: 13px; padding: 4px 8px; }
+
+  .page { padding: 8px 8px 12px; }
+  .chat-layout {
+    position: relative;
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(0, 1fr);
+    height: calc(100vh - 92px);
+    height: calc(100dvh - 92px);
+    gap: 0;
+  }
+
+  /* 会话抽屉 */
+  .sidebar {
+    position: fixed; z-index: 60;
+    top: 0; bottom: 0; left: 0;
+    width: min(84vw, 320px);
+    max-height: none;
+    border-radius: 0 16px 16px 0;
+    box-shadow: 0 18px 60px rgba(15, 23, 42, .24);
+    transform: translateX(-102%);
+    transition: transform .22s ease;
+  }
+  .chat-layout.drawer-open .sidebar { transform: translateX(0); }
+  .drawer-backdrop {
+    display: none; position: fixed; inset: 0; z-index: 55;
+    background: rgba(15, 23, 42, .30);
+    backdrop-filter: blur(1px);
+  }
+  .chat-layout.drawer-open .drawer-backdrop { display: block; }
+  body.drawer-lock { overflow: hidden; }
+
+  .sidebar-head { padding: 10px 12px; }
+  .sidebar-head-actions { display: flex; gap: 6px; align-items: center; }
+  .sidebar .mobile-drawer-close { display: inline-flex; }
+  .mobile-nav {
+    display: flex; flex-wrap: wrap; gap: 6px;
+    padding: 8px 12px; border-bottom: 1px solid var(--line);
+  }
+  .mobile-nav a {
+    padding: 6px 10px; border-radius: 999px;
+    background: #f1f5f7; color: var(--text); font-size: 14px;
+  }
+  .mobile-nav a.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .session-list { display: block; overflow-y: auto; overflow-x: hidden; flex: 1; padding: 6px; }
+  .session-list a { min-width: 0; padding: 10px 12px; font-size: 15px; }
+  .session-list small { display: block; }
+  .sidebar-foot { display: block; padding: 10px 12px; }
+
+  /* 聊天头 + 无边框主区 */
+  .mobile-chat-head {
+    display: flex; align-items: center; gap: 8px;
+    padding: 6px 8px; border-bottom: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .mobile-chat-title {
+    flex: 1; min-width: 0; font-size: 14px; font-weight: 600;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .chat-main {
+    min-height: 0;
+    border: 0; box-shadow: none; border-radius: 0;
+    background: var(--surface);
+  }
+  .messages { padding: 12px 10px; gap: 14px; }
+  .msg { max-width: 100%; }
+  .msg-images img { max-width: 120px; max-height: 120px; }
+
+  /* 浮起的输入卡片 */
+  .composer {
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    margin: 0 8px 8px;
+    margin-bottom: max(8px, env(safe-area-inset-bottom));
+    padding: 8px 10px;
+    background: var(--surface);
+    box-shadow: 0 6px 24px rgba(20, 30, 40, .07);
+  }
+  .composer textarea {
+    border: 0; background: transparent; padding: 6px 4px;
+    font-size: 16px; resize: none; min-height: 44px;
+  }
+  .composer textarea:focus { outline: none; }
+  .composer-actions { flex-wrap: wrap; gap: 8px; }
+  .composer-actions .btn, .composer-actions .icon-btn { min-height: 36px; }
+  .attach { padding: 6px 12px; }
+
+  /* 荧光笔工具条：只在激活且有笔画时出现；最多两行，主按钮始终可见 */
+  .marker-bar {
+    flex-wrap: wrap; overflow: visible;
+    gap: 6px; padding: 6px 0 8px; margin-bottom: 4px;
+  }
+  .marker-bar input[type=text] { flex: 1 1 140px; min-width: 120px; font-size: 13px; }
+  .marker-bar .btn { flex: 0 0 auto; }
 }
