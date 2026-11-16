@@ -40,6 +40,8 @@ def _timeout(settings) -> float:
 def available(settings) -> bool:
     """Ollama 装着、跑着、且模型已 pull。结果缓存 30 秒，避免每次检索都打一次。"""
     global _health_cache
+    if not bool(settings.embed_section.get("enabled", True)):
+        return False
     now = time.time()
     if _health_cache and now - _health_cache[0] < _HEALTH_TTL:
         return _health_cache[1]
@@ -55,6 +57,12 @@ def available(settings) -> bool:
         ok = False
     _health_cache = (now, ok)
     return ok
+
+
+def reset_health_cache() -> None:
+    """清空健康缓存：测试里启停假服务、或运行时改了 Ollama 地址时用。"""
+    global _health_cache
+    _health_cache = None
 
 
 def _serialize(vec: list[float]) -> bytes:

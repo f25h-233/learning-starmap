@@ -7,10 +7,13 @@ from __future__ import annotations
 
 import atexit
 import dataclasses
+import json
 import os
 import shutil
 import sys
 import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -79,3 +82,59 @@ def client(settings):
     from app.main import create_app
 
     return TestClient(create_app(settings))
+
+
+class FakeOllama:
+    """假 Ollama：/api/tags 报模型在线，/api/embed 按词表给确定性向量。
+
+    词表向量让「含同一个词的不同句」距离为 0，测试里能断言向量路真的命中。
+    """
+
+    VOCAB = ("极限", "导数", "泰勒", "洛必达", "积分", "函数", "向量", "矩阵")
+
+    def __init__(self) -> None:
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args) -> None:
+                return
+
+            def do_GET(self) -> None:  # noqa: N802
+                if self.path == "/api/tags":
+                    self._json({"models": [{"name": "qwen3-embedding:0.6b"}]})
+                else:
+                    self.send_error(404)
+
+            def do_POST(self) -> None:  # noqa: N802
+                if self.path != "/api/embed":
+                    self.send_error(404)
+                    return
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length) or b"{}")
+                texts = body.get("input") or []
+                if isinstance(texts, str):
+                    texts = [texts]
+                self._json({"embeddings": [fake.vector(text) for text in texts]})
+
+            def _json(self, payload: dict) -> None:
+                data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    @property
+    def base_url(self) -> str:
+        return f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def vector(self, text: str) -> list[float]:
+        return [1.0 if word in (text or "") else 0.0 for word in self.VOCAB]
+
+    def stop(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
