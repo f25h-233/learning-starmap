@@ -92,3 +92,22 @@ def make_snippet(text: str | None, query: str, width: int = 80) -> str:
     start = max(0, index - width)
     end = min(len(flat), index + len(q) + width)
     return ("…" if start > 0 else "") + flat[start:end] + ("…" if end < len(flat) else "")
+
+
+_ENTRY_CHAR = re.compile(r"[0-9A-Za-z一-鿿]")
+
+
+def outline_entry_count(text: str | None) -> int:
+    """数材料里的「条目行」：非空、且含字母/数字/汉字。
+
+    这是 M1-5 的机械尺：材料只到大纲粒度时，能支撑的叶子数不会超过它的条目数。
+    代码围栏、空白行、纯分隔线都不算。
+    """
+    count = 0
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line or line.count("`") >= 3:
+            continue
+        if _ENTRY_CHAR.search(line):
+            count += 1
+    return count

@@ -17,7 +17,7 @@ from .. import prompts, store
 from ..config import Settings
 from ..db import insert, utcnow
 from ..llm import complete_json
-from ..textutil import clean_text, make_slug
+from ..textutil import clean_text, make_slug, outline_entry_count
 from .materials import material_parts_detail, read_material_text
 
 MAX_DEPTH = 3  # 章 / 节 / 叶子
@@ -169,6 +169,120 @@ def _walk(
     return made
 
 
+def _leaf_count(items: list, depth: int = 0) -> int:
+    """按 _walk 的规则数叶子：depth≥1 且没有下级算叶子；章本身不算。"""
+    total = 0
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        children = _children_of(item) if depth + 1 < MAX_DEPTH else []
+        if children:
+            total += _leaf_count(children, depth + 1)
+        elif depth > 0:
+            total += 1
+    return total
+
+
+def _drop_leaf_level(chapters: list) -> int:
+    """把 section 的 leaves 并进 section 别名，section 自己变叶子。返回删掉的叶子数。"""
+    removed = 0
+    for chapter in chapters:
+        if not isinstance(chapter, dict):
+            continue
+        for section in _children_of(chapter):
+            if not isinstance(section, dict):
+                continue
+            leaves = _children_of(section)
+            if not leaves:
+                continue
+            aliases = section.get("aliases")
+            if not isinstance(aliases, list):
+                aliases = []
+            for leaf in leaves:
+                if not isinstance(leaf, dict):
+                    continue
+                removed += 1
+                title = clean_text(leaf.get("title") or leaf.get("name"), 120)
+                if title and title not in aliases:
+                    aliases.append(title)
+            section["aliases"] = aliases
+            for key in ("sections", "children", "leaves"):
+                section.pop(key, None)
+    return removed
+
+
+def _drop_section_level(chapters: list) -> int:
+    """还不够粗就压到只剩章：section / leaf 的标题全部并进章的别名。"""
+    removed = 0
+    for chapter in chapters:
+        if not isinstance(chapter, dict):
+            continue
+        children = _children_of(chapter)
+        if not children:
+            continue
+        aliases = chapter.get("aliases")
+        if not isinstance(aliases, list):
+            aliases = []
+        for child in children:
+            if not isinstance(child, dict):
+                continue
+            removed += 1
+            title = clean_text(child.get("title") or child.get("name"), 120)
+            if title and title not in aliases:
+                aliases.append(title)
+            for sub in _children_of(child):
+                if isinstance(sub, dict):
+                    sub_title = clean_text(sub.get("title") or sub.get("name"), 120)
+                    if sub_title and sub_title not in aliases:
+                        aliases.append(sub_title)
+        chapter["aliases"] = aliases
+        for key in ("sections", "children", "leaves"):
+            chapter.pop(key, None)
+    return removed
+
+
+def _flatten_outline(data: dict, entry_cap: int) -> tuple[int, int]:
+    """叶子数超过材料条目数时往下压。返回 (删掉的节点数, 压平的层数 0/1/2)。
+
+    被压掉的标题全部变成上级节点的别名——搜索和卡片重挂还能找到它们，树上看不见而已。
+    粒度上宁可偏粗（GC12），需要更细就手动加子节点。
+    """
+    chapters = data.get("chapters")
+    if not isinstance(chapters, list) or entry_cap <= 0:
+        return 0, 0
+    if _leaf_count(chapters) <= entry_cap:
+        return 0, 0
+    removed = _drop_leaf_level(chapters)
+    levels = 1
+    if _leaf_count(chapters) > entry_cap:
+        removed += _drop_section_level(chapters)
+        levels = 2
+    return removed, levels
+
+
+def _entry_cap(settings: Settings, materials: Iterable[dict]) -> int | None:
+    """大纲条目数 = 所有文本材料的条目行数之和；扫描件数不出来，返回 None。"""
+    counts: list[int] = []
+    for material in materials:
+        if not material.get("text_path"):
+            continue
+        count = outline_entry_count(read_material_text(settings, material))
+        if count:
+            counts.append(count)
+    return sum(counts) if counts else None
+
+
+def _entry_cap_note(entry_cap: int | None) -> str:
+    if not entry_cap:
+        return ""
+    return (
+        f"**材料条目上限：** 这份材料一共 {entry_cap} 个条目，"
+        f"整棵树的叶子总数不得超过 {entry_cap}。"
+        "条目本身就是大纲粒度时，直接让「节」当叶子，不要往下编更细的知识点；"
+        "判不准就并到上一级。"
+    )
+
+
 def _remap_cards(conn, subject_id: int, build_id: int, old_nodes: list[dict]) -> list[dict]:
     """旧节点 → 新节点。slug 相同直接对接；对不上的记录一条待人工确认。"""
     unresolved: list[dict] = []
@@ -220,11 +334,14 @@ def build_tree(
             raise ValueError(f"所选材料没有可读内容（空白页已跳过：{detail}），没有调用模型")
         raise ValueError("所选材料没有可读内容，没有调用模型")
     mode = "material" if materials else "skeleton"
+    entry_cap = _entry_cap(settings, materials)
+    entry_cap_note = _entry_cap_note(entry_cap)
 
     prompt = prompts.render(
         "tree",
         subject_name=subject["name"],
         mode_note=MATERIAL_NOTE if materials else SKELETON_NOTE,
+        entry_cap_note=entry_cap_note,
     )
 
     build_id = insert(
@@ -260,6 +377,8 @@ def build_tree(
                 (str(exc)[:2000], utcnow(), build_id),
             )
         raise
+
+    flattened_nodes, flattened_levels = _flatten_outline(data, entry_cap or 0)
 
     old_nodes: list[dict] = []
     if replace:
@@ -308,6 +427,9 @@ def build_tree(
         "mode": mode,
         "nodes": counter["nodes"],
         "leaves": counter["leaves"],
+        "entry_cap": entry_cap,
+        "flattened_nodes": flattened_nodes,
+        "flattened_levels": flattened_levels,
         "unresolved_remaps": len(unresolved),
         "sources_written": source_ctx["written"],
         "sources_unmatched": source_ctx["unmatched"],
