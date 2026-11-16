@@ -305,6 +305,7 @@ function bindComposer(sessionId) {
             ui.details.remove();
           }
           delete ui.body.dataset.streaming;
+          ui.article.dataset.messageId = evt.message_id;
           applyInlineMarkdown(ui.body);
           renderMath(ui.body);
           if (evt.model) {
@@ -485,6 +486,19 @@ async function uploadMaterial(event, subjectId) {
 document.addEventListener('DOMContentLoaded', () => {
   renderMath(document);
 });
+
+// ── 从搜索结果跳回来的那一轮：滚到它、闪一下 ─────────────
+function focusMessageFromQuery() {
+  const id = window.STARMAP_FOCUS_MSG;
+  if (!id) return;
+  const el = document.querySelector('.msg[data-message-id="' + id + '"]');
+  if (!el) return;
+  el.scrollIntoView({ block: 'center' });
+  el.classList.add('flash');
+  setTimeout(() => el.classList.remove('flash'), 4000);
+}
+
+document.addEventListener('DOMContentLoaded', focusMessageFromQuery);
 
 // ── 荧光笔：手动划重点的兜底通道 ─────────────────────────
 // 不是靠坐标猜文字：笔划驱动浏览器原生选区，文字由 caretRangeFromPoint 给出，
