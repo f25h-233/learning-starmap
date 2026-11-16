@@ -47,7 +47,18 @@ harness.check("snippet 两侧有省略号", snippet.startswith("…") and snippe
 flat = make_snippet("第一行\n第二行 极限", "极限")
 harness.check("snippet 不含换行", "\n" not in flat, repr(flat))
 
-print("④ 2000 条消息基准（O7 的数据）")
+print("④ LIKE 通配符按字面处理（% 和 _ 不是模式）")
+pct_message = store.add_message(conn, s1, "user", "这道题正确率只有 50%")
+pct_hits = store.like_search_messages(conn, "%", subject_id=mid)
+harness.check(
+    "查 % 只命中含字面 % 的那条",
+    [int(row["id"]) for row in pct_hits] == [int(pct_message["id"])],
+    str(pct_hits)[:300],
+)
+underscore_hits = store.like_search_messages(conn, "_", subject_id=mid)
+harness.check("查 _ 不匹配任意单字", underscore_hits == [], str(underscore_hits)[:300])
+
+print("⑤ 2000 条消息基准（O7 的数据）")
 with conn:
     conn.executemany(
         "INSERT INTO message(session_id, seq, role, content, created_at) VALUES (?,?,?,?,?)",

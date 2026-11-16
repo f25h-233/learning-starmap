@@ -12,7 +12,7 @@ import json
 from typing import Any, Iterable, Sequence
 
 from .db import insert, one, rows, scalar, utcnow
-from .textutil import make_slug, norm_alias, parse_tags
+from .textutil import like_pattern, make_slug, norm_alias, parse_tags
 
 # ══════════════════════════════════════════════════════════════════
 # 学科
@@ -711,10 +711,10 @@ def like_search_nodes(
     q = (query or "").strip()
     if not q:
         return []
-    pattern = f"%{q}%"
+    pattern = like_pattern(q)
     sql = (
-        "SELECT *, CASE WHEN title LIKE ? THEN 0 ELSE 1 END AS _rank FROM node "
-        "WHERE status = 'active' AND (title LIKE ? OR COALESCE(summary, '') LIKE ?)"
+        "SELECT *, CASE WHEN title LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END AS _rank FROM node "
+        "WHERE status = 'active' AND (title LIKE ? ESCAPE '\\' OR COALESCE(summary, '') LIKE ? ESCAPE '\\')"
     )
     params: list[Any] = [pattern, pattern, pattern]
     if subject_id is not None:
@@ -736,13 +736,13 @@ def like_search_cards(
     q = (query or "").strip()
     if not q or not statuses:
         return []
-    pattern = f"%{q}%"
+    pattern = like_pattern(q)
     marks = ",".join("?" for _ in statuses)
     sql = (
-        "SELECT *, CASE WHEN title LIKE ? THEN 0 ELSE 1 END AS _rank FROM card "
+        "SELECT *, CASE WHEN title LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END AS _rank FROM card "
         f"WHERE status IN ({marks}) "
-        "AND (title LIKE ? OR COALESCE(trigger_text, '') LIKE ? OR COALESCE(action, '') LIKE ? "
-        "OR COALESCE(product, '') LIKE ?)"
+        "AND (title LIKE ? ESCAPE '\\' OR COALESCE(trigger_text, '') LIKE ? ESCAPE '\\' "
+        "OR COALESCE(action, '') LIKE ? ESCAPE '\\' OR COALESCE(product, '') LIKE ? ESCAPE '\\')"
     )
     params: list[Any] = [pattern, *statuses, pattern, pattern, pattern, pattern]
     if subject_id is not None:
@@ -767,12 +767,12 @@ def like_search_messages(
     q = (query or "").strip()
     if not q:
         return []
-    pattern = f"%{q}%"
+    pattern = like_pattern(q)
     sql = (
         "SELECT m.id, m.session_id, m.seq, m.role, m.content, m.created_at, "
         "s.title AS session_title, s.subject_id "
         "FROM message m JOIN session s ON s.id = m.session_id "
-        "WHERE m.role IN ('user', 'assistant') AND m.content LIKE ?"
+        "WHERE m.role IN ('user', 'assistant') AND m.content LIKE ? ESCAPE '\\'"
     )
     params: list[Any] = [pattern]
     if subject_id is not None:

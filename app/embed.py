@@ -74,7 +74,9 @@ def _serialize(vec: list[float]) -> bytes:
         return struct.pack(f"<{len(vec)}f", *vec)
 
 
-def embed_texts(settings, texts: list[str]) -> list[list[float]] | None:
+def embed_texts(
+    settings, texts: list[str], *, timeout: float | None = None
+) -> list[list[float]] | None:
     """一批文本 → 一批向量。任何异常都返回 None（调用方走降级）。"""
     if not texts:
         return []
@@ -83,10 +85,10 @@ def embed_texts(settings, texts: list[str]) -> list[list[float]] | None:
     url = f"{base_url(settings)}/api/embed"
     payload = {"model": model_name(settings), "input": texts}
     try:
-        with httpx.Client(timeout=_timeout(settings)) as client:
+        with httpx.Client(timeout=timeout or _timeout(settings)) as client:
             resp = client.post(url, json=payload)
             if resp.status_code == 404:
-                return _embed_one_by_one(settings, texts)
+                return _embed_one_by_one(settings, texts, timeout=timeout)
             resp.raise_for_status()
             data = resp.json()
         embeddings = data.get("embeddings")
@@ -99,11 +101,13 @@ def embed_texts(settings, texts: list[str]) -> list[list[float]] | None:
         return None
 
 
-def _embed_one_by_one(settings, texts: list[str]) -> list[list[float]] | None:
+def _embed_one_by_one(
+    settings, texts: list[str], *, timeout: float | None = None
+) -> list[list[float]] | None:
     """老版本 Ollama 只有 /api/embeddings，一次一条。"""
     out: list[list[float]] = []
     try:
-        with httpx.Client(timeout=_timeout(settings)) as client:
+        with httpx.Client(timeout=timeout or _timeout(settings)) as client:
             for text in texts:
                 resp = client.post(
                     f"{base_url(settings)}/api/embeddings",
@@ -167,8 +171,8 @@ def store_vector(conn, settings, key: str, vec: list[float]) -> bool:
         return False
 
 
-def index_item(conn, settings, key: str, text: str) -> bool:
-    vectors = embed_texts(settings, [text])
+def index_item(conn, settings, key: str, text: str, *, timeout: float | None = None) -> bool:
+    vectors = embed_texts(settings, [text], timeout=timeout)
     if not vectors:
         return False
     return store_vector(conn, settings, key, vectors[0])

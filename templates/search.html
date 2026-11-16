@@ -10,7 +10,7 @@
     <button class="btn" type="submit">搜</button>
   </form>
   <p class="muted small">
-    两路检索融合：关键词（FTS5 trigram）+ 向量（{{ embed_status.model }}）。
+    两路检索融合：关键词（trigram + LIKE 兜底）+ 向量（{{ embed_status.model }}）。
     {% if not embed_status.available %}当前向量路不可用，只有关键词路（两字以内走 LIKE 兜底）。{% endif %}
   </p>
 

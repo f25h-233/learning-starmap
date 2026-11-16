@@ -73,6 +73,12 @@ def clean_text(value: object, limit: int | None = None) -> str:
     return text
 
 
+def like_pattern(text: str) -> str:
+    """把用户输入转成安全的 LIKE 模式（转义 \\ % _，配合 SQL 的 ESCAPE '\\'）。"""
+    escaped = (text or "").replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 def make_snippet(text: str | None, query: str, width: int = 80) -> str:
     """给搜索结果做一段带命中词的上下文：压成单行，命中词两侧各留 width 个字符。"""
     flat = _SPACES.sub(" ", (text or "").replace("\r", " ")).strip()

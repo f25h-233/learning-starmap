@@ -24,7 +24,6 @@ client = harness.client(settings)
 
 from app import db, embed, store
 
-math = None
 conn = db.connect(settings.db_path)
 math = store.get_subject(conn, "math")
 mid = int(math["id"])
@@ -69,6 +68,28 @@ confirm = client.post(f"/api/cards/{card_id}/confirm")
 harness.check("confirm 200", confirm.status_code == 200, confirm.text[:300])
 keys3 = [key for key, _ in embed.search(conn, settings, "洛必达", k=20)]
 harness.check("确认后的卡可被向量检索", f"card:{card_id}" in keys3, str(keys3))
+
+print("④ 仅向量命中：关键词路不中，向量路命中（RRF 融合真实生效）")
+resp3 = client.post(
+    f"/api/chat/{session_id}/turn",
+    json={"text": "怎么求导？", "extract": False},
+)
+harness.check("POST turn 200（求导）", resp3.status_code == 200, resp3.text[:300])
+messages3 = store.list_messages(conn, session_id)
+last_user = [m for m in messages3 if m["role"] == "user"][-1]
+keyword_hits = store.like_search_messages(conn, "导数的用法", subject_id=mid)
+harness.check(
+    "关键词路不中「怎么求导」",
+    all(int(row["id"]) != int(last_user["id"]) for row in keyword_hits),
+    str(keyword_hits)[:300],
+)
+api_body = client.get(
+    "/api/search", params={"q": "导数的用法", "subject_id": mid}
+).json()
+api_ids = [int(m["id"]) for m in api_body.get("messages") or []]
+harness.check(
+    "向量路命中（RRF 融合生效）", int(last_user["id"]) in api_ids, str(api_body)[:300]
+)
 conn.close()
 fake.stop()
 

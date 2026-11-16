@@ -30,7 +30,7 @@ conn.close()
 print("① 跳转锚点")
 html = client.get(f"/chat?subject=math&session_id={s1}&msg={m1['id']}").text
 harness.check("页面含该消息的 data-message-id", f'data-message-id="{m1["id"]}"' in html)
-harness.check("页面注入焦点 id", f"window.STARMAP_FOCUS_MSG = {m1['id']}" in html, html[:300])
+harness.check("页面注入焦点 id", f"window.STARMAP_FOCUS_MSG = {m1['id']};" in html, html[:300])
 html_plain = client.get(f"/chat?subject=math&session_id={s1}").text
 harness.check("不带 msg 时焦点为 null", "window.STARMAP_FOCUS_MSG = null" in html_plain)
 

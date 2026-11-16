@@ -91,6 +91,7 @@ class FakeOllama:
     """
 
     VOCAB = ("极限", "导数", "泰勒", "洛必达", "积分", "函数", "向量", "矩阵")
+    SYNONYMS = {"导数": ("求导",)}
 
     def __init__(self) -> None:
         fake = self
@@ -133,7 +134,13 @@ class FakeOllama:
         return f"http://127.0.0.1:{self.server.server_address[1]}"
 
     def vector(self, text: str) -> list[float]:
-        return [1.0 if word in (text or "") else 0.0 for word in self.VOCAB]
+        text = text or ""
+        return [
+            1.0
+            if word in text or any(syn in text for syn in self.SYNONYMS.get(word, ()))
+            else 0.0
+            for word in self.VOCAB
+        ]
 
     def stop(self) -> None:
         self.server.shutdown()

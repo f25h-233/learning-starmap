@@ -568,7 +568,12 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
         subject_id: int | None = None,
         conn=Depends(get_conn),
     ):
-        indexer_svc.set_progress(conn, {"status": "queued", "done": 0, "total": None})
+        state = indexer_svc.get_progress(conn)
+        if state.get("status") in ("queued", "running"):
+            return {"ok": True, "started": False, "reason": "已有索引任务在进行"}
+        indexer_svc.set_progress(
+            conn, {"status": "queued", "done": 0, "failed": 0, "total": None}
+        )
 
         def _run() -> None:
             bg_conn = db.connect(settings.db_path)
@@ -580,6 +585,9 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
                     {
                         "status": "error",
                         "error": str(exc)[:500],
+                        "done": 0,
+                        "failed": 0,
+                        "total": None,
                         "finished_at": db.utcnow(),
                     },
                 )

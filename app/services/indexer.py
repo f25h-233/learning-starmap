@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 import json
-from typing import Any
 
 from .. import db, embed, store
 from ..config import Settings
@@ -83,7 +82,9 @@ def index_message(conn, settings: Settings, message: dict) -> bool:
         content = (message.get("content") or "").strip()[:MAX_MESSAGE_CHARS]
         if not content:
             return False
-        return embed.index_item(conn, settings, f"message:{message['id']}", content)
+        return embed.index_item(
+            conn, settings, f"message:{message['id']}", content, timeout=5.0
+        )
     except Exception:
         return False
 
@@ -95,6 +96,9 @@ def reindex_all(
         payload = {
             "status": "error",
             "error": "Ollama 不可用：先安装并运行 Ollama，再 ollama pull 配置里的嵌入模型",
+            "done": 0,
+            "failed": 0,
+            "total": None,
             "finished_at": db.utcnow(),
         }
         set_progress(conn, payload)
@@ -103,6 +107,9 @@ def reindex_all(
         payload = {
             "status": "error",
             "error": "sqlite-vec 扩展不可用，无法写向量表",
+            "done": 0,
+            "failed": 0,
+            "total": None,
             "finished_at": db.utcnow(),
         }
         set_progress(conn, payload)
@@ -147,6 +154,19 @@ def reindex_all(
                 "started_at": started_at,
             },
         )
+
+    if done == 0 and failed > 0:
+        payload = {
+            "status": "error",
+            "error": "所有条目写入向量表失败（检查嵌入维度/模型配置）",
+            "done": done,
+            "failed": failed,
+            "total": total,
+            "started_at": started_at,
+            "finished_at": db.utcnow(),
+        }
+        set_progress(conn, payload)
+        return payload
 
     payload = {
         "status": "done",
