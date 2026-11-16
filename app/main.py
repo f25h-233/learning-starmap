@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
+import base64
 import json
+import mimetypes
 import os
 import sys
 import uuid
@@ -53,6 +55,29 @@ def _enrich(messages: list[dict]) -> list[dict]:
         item["elapsed_s"] = round(meta["elapsed_ms"] / 1000) if meta.get("elapsed_ms") else None
         out.append(item)
     return out
+
+
+def _capture_image_parts(settings: config.Settings, sources: list[str]) -> list[dict]:
+    """选区里的 <img src> → 模型能吃的 image parts。拿不到就 ValueError（明确报错）。"""
+    parts: list[dict] = []
+    root = settings.images_dir.resolve()
+    for raw in sources:
+        name = Path(str(raw)).name
+        if not name:
+            raise ValueError(f"选区里的图片地址无法解析：{raw}")
+        path = (root / name).resolve()
+        try:
+            path.relative_to(root)
+        except ValueError as exc:
+            raise ValueError(f"选区里的图片不在 data/images 下：{raw}") from exc
+        if not path.is_file():
+            raise ValueError(f"选区里的图片找不到：{raw}")
+        mime = mimetypes.guess_type(path.name)[0] or "image/png"
+        data = base64.b64encode(path.read_bytes()).decode("ascii")
+        parts.append(
+            {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{data}"}}
+        )
+    return parts
 
 
 def _run_extraction(settings: config.Settings, session_id: int) -> None:
@@ -109,6 +134,7 @@ class CaptureIn(BaseModel):
     text: str = ""
     note: str = ""
     message_id: int | None = None
+    images: list[str] = Field(default_factory=list)
 
 
 class NodeIn(BaseModel):
@@ -477,7 +503,11 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
     def api_capture(payload: CaptureIn, conn=Depends(get_conn)):
         """手动划重点兜底：用户自己圈出来的那段，按卡处理。"""
         excerpt = payload.text.strip()
-        if not excerpt:
+        try:
+            image_parts = _capture_image_parts(settings, payload.images)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        if not excerpt and not image_parts:
             raise HTTPException(400, "没有划到任何内容")
 
         anchor = payload.message_id
@@ -493,7 +523,10 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
             anchor = int(last["id"]) if last else None
 
         NL = chr(10)
-        transcript = "【用户自己在对话里划出的重点，请据此抽卡】" + NL + excerpt
+        if excerpt:
+            transcript = "【用户自己在对话里划出的重点，请据此抽卡】" + NL + excerpt
+        else:
+            transcript = "【用户自己在对话里划出的重点只有图片，请看图抽卡】"
         if payload.note.strip():
             transcript += NL + NL + "【用户补充说明】" + NL + payload.note.strip()
 
@@ -506,6 +539,7 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
                 force=True,
                 skip_value_filter=True,   # 用户亲手划的，价值判断已经做过了
                 manual=True,
+                image_parts=image_parts or None,
             )
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(502, f"抽卡失败：{exc}") from exc

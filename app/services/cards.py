@@ -278,6 +278,7 @@ def extract_from_turn(
     force: bool = False,
     skip_value_filter: bool = False,
     manual: bool = False,
+    image_parts: list[dict] | None = None,
 ) -> dict:
     session = store.get_session(conn, session_id)
     if session is None:
@@ -305,9 +306,13 @@ def extract_from_turn(
         existing_cards=chr(10).join(f"- {t}" for t in existing) if existing else "（还没有卡）",
     )
 
+    content: Any = prompt
+    if image_parts:
+        content = [{"type": "text", "text": prompt}, *image_parts]
+
     data, result = complete_json(
         "extract",
-        [{"role": "user", "content": prompt}],
+        [{"role": "user", "content": content}],
         settings,
         validate=_validate,
         max_tokens=4000,

@@ -818,11 +818,11 @@ function setupMarker(sessionId) {
 
   async function confirm() {
     const texts = strokes.map((s) => s.text).filter(Boolean);
-    if (!texts.length) {
-      setHint('还没划到文字', true);
+    const images = [...new Set(strokes.flatMap((s) => s.images || []))];
+    if (!texts.length && !images.length) {
+      setHint('还没划到内容', true);
       return;
     }
-    const images = [...new Set(strokes.flatMap((s) => s.images || []))];
     const messageId = strokes.map((s) => s.messageId).find(Boolean) || null;
     setHint('正在根据你划的部分抽卡…');
     try {
