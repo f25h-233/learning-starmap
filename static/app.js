@@ -760,13 +760,15 @@ function setupMarker(sessionId) {
     return msg ? Number(msg.dataset.messageId) || null : null;
   }
 
-  // 工具条只在「真的划了东西」之后才展开，平时只有一个小笔图标
+  // 工具条只在笔激活时出现；退出/取消即收起。
+  // 注意：.marker-bar 自己写了 display:flex，会覆盖 HTML hidden 的 display:none，
+  // 所以 app.css 里必须有 .marker-bar[hidden] { display: none; }。
   function updateStatus() {
     const chars = strokes.reduce((sum, s) => sum + s.text.length, 0);
     const has = strokes.length > 0;
     btn.classList.toggle('active', active);
     btn.title = active ? '退出划重点（Esc）' : '划重点：点一下，光标变笔；按住拖过高亮；滚轮调笔宽';
-    bar.hidden = !(active && has);
+    bar.hidden = !active;
     const status = document.getElementById('marker-status');
     if (status) status.textContent = has ? '已划 ' + strokes.length + ' 段 / ' + chars + ' 字' : '';
   }
@@ -894,7 +896,9 @@ function setupMarker(sessionId) {
     ensureLayer();
     document.getElementById('marker-eraser').classList.remove('active');
     updateStatus();
-    setHint('按住拖过要记的内容 · 滚轮调笔宽');
+    setHint(window.matchMedia('(max-width: 760px)').matches
+      ? '按住拖过要记的内容 · 再点笔图标退出'
+      : '按住拖过要记的内容 · 滚轮调笔宽');
   }
 
   function exit() {
