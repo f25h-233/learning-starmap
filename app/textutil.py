@@ -71,3 +71,18 @@ def clean_text(value: object, limit: int | None = None) -> str:
     if limit is not None and len(text) > limit:
         text = text[:limit].rstrip() + "…"
     return text
+
+
+def make_snippet(text: str | None, query: str, width: int = 80) -> str:
+    """给搜索结果做一段带命中词的上下文：压成单行，命中词两侧各留 width 个字符。"""
+    flat = _SPACES.sub(" ", (text or "").replace("\r", " ")).strip()
+    if not flat:
+        return ""
+    q = (query or "").strip()
+    index = flat.lower().find(q.lower()) if q else -1
+    if index < 0:
+        clipped = flat[: width * 2]
+        return clipped + ("…" if len(flat) > len(clipped) else "")
+    start = max(0, index - width)
+    end = min(len(flat), index + len(q) + width)
+    return ("…" if start > 0 else "") + flat[start:end] + ("…" if end < len(flat) else "")

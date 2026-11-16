@@ -754,3 +754,30 @@ def like_search_cards(
     for card in result:
         card["tags"] = parse_tags(card.get("tags"))
     return result
+
+
+def like_search_messages(
+    conn, query: str, *, subject_id: int | None = None, limit: int = 20
+) -> list[dict]:
+    """消息级检索的关键词路（含两字中文）。
+
+    单用户规模下 LIKE 足够：本机真实库 10 条消息单次 1.2ms；
+    tests/m1_03_message_search.py 用 2000 条消息把「<100ms」钉住（spec O7 的数据）。
+    """
+    q = (query or "").strip()
+    if not q:
+        return []
+    pattern = f"%{q}%"
+    sql = (
+        "SELECT m.id, m.session_id, m.seq, m.role, m.content, m.created_at, "
+        "s.title AS session_title, s.subject_id "
+        "FROM message m JOIN session s ON s.id = m.session_id "
+        "WHERE m.role IN ('user', 'assistant') AND m.content LIKE ?"
+    )
+    params: list[Any] = [pattern]
+    if subject_id is not None:
+        sql += " AND s.subject_id = ?"
+        params.append(subject_id)
+    sql += " ORDER BY m.id DESC LIMIT ?"
+    params.append(limit)
+    return rows(conn, sql, params)
