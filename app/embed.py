@@ -50,9 +50,17 @@ def available(settings) -> bool:
         with httpx.Client(timeout=3.0) as client:
             resp = client.get(f"{base_url(settings)}/api/tags")
             resp.raise_for_status()
-            names = [str(m.get("name", "")) for m in resp.json().get("models", [])]
-            target = model_name(settings).split(":")[0].lower()
-            ok = any(name.split(":")[0].lower() == target for name in names)
+            names = {
+                str(m.get("name", "")).strip().lower()
+                for m in resp.json().get("models", [])
+            }
+            wanted = model_name(settings).strip().lower()
+            if wanted in names:
+                ok = True
+            elif ":" not in wanted:
+                # 配置没写 tag 时 Ollama 会落到 :latest，这时才允许按基名匹配。
+                # 配置写了 tag 就必须精确匹配：qwen3-embedding:0.6b 不能用 :8b 冒充。
+                ok = any(name.split(":", 1)[0] == wanted for name in names)
     except Exception:
         ok = False
     _health_cache = (now, ok)

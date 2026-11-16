@@ -54,6 +54,34 @@ settings2 = harness.temp_settings(
 embed.reset_health_cache()
 harness.check("enabled=false → available False", embed.available(settings2) is False)
 harness.check("status.enabled = False", embed.status(settings2)["enabled"] is False)
+
+print("⑤ 端口开着但模型没 pull：available 必须是 False")
+fake3 = harness.FakeOllama(models=[])
+settings3 = harness.temp_settings(
+    embed={"enabled": True, "base_url": fake3.base_url, "model": "qwen3-embedding:0.6b"}
+)
+embed.reset_health_cache()
+harness.check("没有模型 → False", embed.available(settings3) is False)
+harness.check("embed_texts 返回 None", embed.embed_texts(settings3, ["极限"]) is None)
+fake3.stop()
+
+print("⑥ 同名不同 tag：不能被前缀匹配糊弄")
+fake4 = harness.FakeOllama(models=["qwen3-embedding:8b"])
+settings4 = harness.temp_settings(
+    embed={"enabled": True, "base_url": fake4.base_url, "model": "qwen3-embedding:0.6b"}
+)
+embed.reset_health_cache()
+harness.check(":8b 不算 :0.6b 已 pull", embed.available(settings4) is False)
+fake4.stop()
+
+print("⑦ 配置不写 tag 时才允许基名匹配")
+fake5 = harness.FakeOllama(models=["qwen3-embedding:0.6b"])
+settings5 = harness.temp_settings(
+    embed={"enabled": True, "base_url": fake5.base_url, "model": "qwen3-embedding"}
+)
+embed.reset_health_cache()
+harness.check("不写 tag → True", embed.available(settings5) is True)
+fake5.stop()
 fake2.stop()
 conn.close()
 

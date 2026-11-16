@@ -88,13 +88,18 @@ class FakeOllama:
     """假 Ollama：/api/tags 报模型在线，/api/embed 按词表给确定性向量。
 
     词表向量让「含同一个词的不同句」距离为 0，测试里能断言向量路真的命中。
+    models 可配置（用来模拟「端口开着但模型没 pull」）；
+    fail_after 可配置（前 N 次 /api/embed 成功，之后返回 500，用来模拟批到一半掉线）。
     """
 
     VOCAB = ("极限", "导数", "泰勒", "洛必达", "积分", "函数", "向量", "矩阵")
     SYNONYMS = {"导数": ("求导",)}
 
-    def __init__(self) -> None:
+    def __init__(self, models: list[str] | None = None, fail_after: int | None = None) -> None:
         fake = self
+        self.models = list(models) if models is not None else ["qwen3-embedding:0.6b"]
+        self.fail_after = fail_after
+        self.embed_calls = 0
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args) -> None:
@@ -102,13 +107,17 @@ class FakeOllama:
 
             def do_GET(self) -> None:  # noqa: N802
                 if self.path == "/api/tags":
-                    self._json({"models": [{"name": "qwen3-embedding:0.6b"}]})
+                    self._json({"models": [{"name": name} for name in fake.models]})
                 else:
                     self.send_error(404)
 
             def do_POST(self) -> None:  # noqa: N802
                 if self.path != "/api/embed":
                     self.send_error(404)
+                    return
+                fake.embed_calls += 1
+                if fake.fail_after is not None and fake.embed_calls > fake.fail_after:
+                    self.send_error(500)
                     return
                 length = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(length) or b"{}")
