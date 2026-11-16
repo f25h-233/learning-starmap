@@ -68,8 +68,16 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
 }
 
 .sidebar-head-actions { display: flex; gap: 6px; align-items: center; }
-.sidebar .mobile-drawer-close { display: none; }
+.sidebar .mobile-drawer-close, .rightbar .mobile-drawer-close { display: none; }
 .mobile-chat-head { display: none; }
+.draft-btn { position: relative; }
+.badge-count {
+  position: absolute; top: -4px; right: -4px;
+  min-width: 16px; height: 16px; padding: 0 4px;
+  border-radius: 999px; background: var(--warn); color: #fff;
+  font-size: 10px; line-height: 16px; text-align: center;
+}
+.badge-count[hidden] { display: none; }
 .mobile-nav { display: none; }
 .drawer-subject { display: none; }
 .drawer-backdrop { display: none; }
@@ -432,17 +440,31 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
     transition: transform .22s ease;
   }
   .chat-layout.drawer-open .sidebar { transform: translateX(0); }
+  .rightbar {
+    display: block;
+    position: fixed; z-index: 60;
+    top: 0; bottom: 0; right: 0;
+    width: min(84vw, 340px);
+    padding: calc(14px + env(safe-area-inset-top)) 14px calc(14px + env(safe-area-inset-bottom));
+    background: var(--surface);
+    border-radius: 16px 0 0 16px;
+    box-shadow: 0 18px 60px rgba(15, 23, 42, .24);
+    transform: translateX(102%);
+    transition: transform .22s ease;
+  }
+  .chat-layout.drawer-open-right .rightbar { transform: translateX(0); }
   .drawer-backdrop {
     display: none; position: fixed; inset: 0; z-index: 55;
     background: rgba(15, 23, 42, .30);
     backdrop-filter: blur(1px);
   }
-  .chat-layout.drawer-open .drawer-backdrop { display: block; }
+  .chat-layout.drawer-open .drawer-backdrop,
+  .chat-layout.drawer-open-right .drawer-backdrop { display: block; }
   body.drawer-lock { overflow: hidden; }
 
   .sidebar-head { padding: 10px 12px; }
   .sidebar-head-actions { display: flex; gap: 6px; align-items: center; }
-  .sidebar .mobile-drawer-close { display: inline-flex; }
+  .sidebar .mobile-drawer-close, .rightbar .mobile-drawer-close { display: inline-flex; }
   .mobile-nav {
     display: flex; flex-wrap: wrap; gap: 6px;
     padding: 8px 12px; border-bottom: 1px solid var(--line);

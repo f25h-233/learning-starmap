@@ -61,6 +61,13 @@
     <div class="mobile-chat-head">
       <button class="icon-btn" id="session-drawer-btn" aria-label="打开会话列表">☰</button>
       <span class="mobile-chat-title">{{ session.title or '新会话' }}</span>
+      <button class="icon-btn draft-btn" id="draft-drawer-btn" aria-label="待确认卡片">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <rect x="4.5" y="3.5" width="13" height="17" rx="2"></rect>
+          <path d="M8 8h6M8 12h6M8 16h4"></path>
+        </svg>
+        <span class="badge-count" id="mobile-draft-count" {{ 'hidden' if not drafts else '' }}>{{ drafts | length }}</span>
+      </button>
       <button class="icon-btn" onclick="newSession({{ subject.id }}, '{{ subject.slug }}')" aria-label="新建会话">＋</button>
     </div>
     <div class="messages" id="messages">
@@ -125,6 +132,7 @@
     <h3 class="drafts-head">
       待确认 <span id="draft-count">{{ drafts | length }}</span>
       <button class="linklike" onclick="discardAllDrafts({{ subject.id }})">全部丢弃</button>
+      <button class="icon-btn mobile-drawer-close" id="draft-drawer-close" aria-label="关闭待确认">×</button>
     </h3>
     <div id="drafts-panel">
       {% if drafts %}

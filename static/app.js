@@ -436,6 +436,11 @@ function renderDrafts(drafts) {
   if (!panel) return;
   const counter = document.getElementById('draft-count');
   if (counter) counter.textContent = String(drafts.length);
+  const mobileCounter = document.getElementById('mobile-draft-count');
+  if (mobileCounter) {
+    mobileCounter.textContent = String(drafts.length);
+    mobileCounter.hidden = drafts.length === 0;
+  }
   panel.innerHTML = '';
   if (!drafts.length) {
     const p = document.createElement('p');
@@ -604,21 +609,38 @@ document.addEventListener('DOMContentLoaded', () => {
 // 桌面端侧栏常驻；手机上它变成左滑抽屉，主画布只留当前会话。
 function setupSessionDrawer() {
   const layout = document.querySelector('.chat-layout');
-  const openBtn = document.getElementById('session-drawer-btn');
-  const closeBtn = document.getElementById('session-drawer-close');
+  if (!layout) return;
+  const openLeft = document.getElementById('session-drawer-btn');
+  const closeLeft = document.getElementById('session-drawer-close');
+  const openRight = document.getElementById('draft-drawer-btn');
+  const closeRight = document.getElementById('draft-drawer-close');
   const backdrop = document.getElementById('session-drawer-backdrop');
-  if (!layout || !openBtn) return;
-  const setOpen = (open) => {
-    layout.classList.toggle('drawer-open', open);
-    document.body.classList.toggle('drawer-lock', open);
+  const closeAll = () => {
+    layout.classList.remove('drawer-open', 'drawer-open-right');
+    document.body.classList.remove('drawer-lock');
   };
-  openBtn.addEventListener('click', () => {
-    setOpen(!layout.classList.contains('drawer-open'));
-  });
-  if (closeBtn) closeBtn.addEventListener('click', () => setOpen(false));
-  if (backdrop) backdrop.addEventListener('click', () => setOpen(false));
+  const open = (which) => {
+    layout.classList.toggle('drawer-open', which === 'left');
+    layout.classList.toggle('drawer-open-right', which === 'right');
+    document.body.classList.add('drawer-lock');
+  };
+  if (openLeft) {
+    openLeft.addEventListener('click', () => {
+      if (layout.classList.contains('drawer-open')) closeAll();
+      else open('left');
+    });
+  }
+  if (openRight) {
+    openRight.addEventListener('click', () => {
+      if (layout.classList.contains('drawer-open-right')) closeAll();
+      else open('right');
+    });
+  }
+  if (closeLeft) closeLeft.addEventListener('click', closeAll);
+  if (closeRight) closeRight.addEventListener('click', closeAll);
+  if (backdrop) backdrop.addEventListener('click', closeAll);
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') setOpen(false);
+    if (event.key === 'Escape') closeAll();
   });
 }
 
