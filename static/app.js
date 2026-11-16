@@ -136,15 +136,18 @@ function bindComposer(sessionId) {
     if (force || nearBottom()) messagesEl.scrollTop = messagesEl.scrollHeight;
   };
 
-  function appendUser(text, localFiles) {
+  function appendUser(text, localFiles, imagePaths) {
     const article = document.createElement('article');
     article.className = 'msg user';
     if (localFiles.length) {
       const box = document.createElement('div');
       box.className = 'msg-images';
-      localFiles.forEach((file) => {
+      localFiles.forEach((file, index) => {
         const img = document.createElement('img');
         img.src = URL.createObjectURL(file);
+        const serverPath = (imagePaths && imagePaths[index]) || '';
+        const name = String(serverPath).split(/[\\/]/).pop();
+        if (name) img.dataset.mediaSrc = '/media/' + name;
         box.appendChild(img);
       });
       article.appendChild(box);
@@ -261,7 +264,7 @@ function bindComposer(sessionId) {
         imagePaths.push((await res.json()).path);
       }
 
-      const userArticle = appendUser(text, localFiles);
+      const userArticle = appendUser(text, localFiles, imagePaths);
       files = [];
       renderThumbs();
       textarea.value = '';
@@ -668,7 +671,7 @@ function setupMarker(sessionId) {
       }
     });
     const images = Array.from(holder.querySelectorAll('img'))
-      .map((img) => img.getAttribute('src'))
+      .map((img) => img.getAttribute('data-media-src') || img.getAttribute('src'))
       .filter(Boolean);
     const text = (holder.textContent || '')
       .replace(/[ \t]+\n/g, '\n')
@@ -696,8 +699,9 @@ function setupMarker(sessionId) {
 
   function onDown(event) {
     if (!active || erasing || event.button !== 0) return;
-    const body = event.target.closest && event.target.closest('.msg-body');
-    if (!body) return;
+    const msg = event.target.closest && event.target.closest('.msg');
+    if (!msg) return;
+    if (!msg.querySelector('.msg-body') && !msg.querySelector('.msg-images')) return;
     const point = pointFor(event);
     const range = caretRange(point.x, point.y);
     if (!range) return;

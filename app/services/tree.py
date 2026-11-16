@@ -341,6 +341,8 @@ def build_tree(
         raise ValueError(f"学科不存在：{subject_id}")
 
     materials = store.materials_by_ids(conn, material_ids or [])
+    if material_ids and not materials:
+        raise ValueError("指定的材料不存在")
     parts, has_content, sources = _gather_parts(settings, materials, pages)
     if materials and not has_content:
         skipped = sorted({p for item in sources for p in item["skipped_pages"]})
@@ -410,6 +412,14 @@ def build_tree(
             source_ctx["page_to_materials"].setdefault(int(page), []).append(int(item["material_id"]))
     try:
         with conn:
+            if old_nodes:
+                # replace 时新节点必须拿到原 slug，否则 _unique_slug 会加 -2，
+                # _remap_cards 按旧 slug 查到的是旧节点自身，卡片会被静默脱离树。
+                for old in old_nodes:
+                    conn.execute(
+                        "UPDATE node SET slug = ? WHERE id = ?",
+                        (f"{old['slug']}__old_{build_id}", int(old["id"])),
+                    )
             made = _walk(
                 conn,
                 subject_id,

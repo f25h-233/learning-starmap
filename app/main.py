@@ -62,9 +62,15 @@ def _capture_image_parts(settings: config.Settings, sources: list[str]) -> list[
     parts: list[dict] = []
     root = settings.images_dir.resolve()
     for raw in sources:
-        name = Path(str(raw)).name
-        if not name:
-            raise ValueError(f"选区里的图片地址无法解析：{raw}")
+        text = str(raw).strip()
+        if text.startswith("/media/"):
+            name = text[len("/media/"):]
+        elif text and "/" not in text and "\\" not in text and ":" not in text:
+            name = text
+        else:
+            raise ValueError(f"选区里的图片只接受 /media/<name>：{raw}")
+        if not name or Path(name).name != name:
+            raise ValueError(f"选区里的图片地址不合法：{raw}")
         path = (root / name).resolve()
         try:
             path.relative_to(root)
