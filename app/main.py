@@ -111,6 +111,13 @@ class CaptureIn(BaseModel):
     message_id: int | None = None
 
 
+class NodeIn(BaseModel):
+    subject_id: int
+    parent_id: int
+    title: str
+    summary: str | None = None
+
+
 class TierIn(BaseModel):
     tier: str
 
@@ -669,6 +676,33 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
             raise HTTPException(400, f"生成树失败：{exc}") from exc
         except Exception as exc:
             raise HTTPException(502, f"生成树失败：{exc}") from exc
+
+    @app.post("/api/nodes")
+    def api_add_node(payload: NodeIn, conn=Depends(get_conn)):
+        """手动加子节点：压平后想补细时的出口（spec §6.5）。"""
+        title = payload.title.strip()
+        if not title:
+            raise HTTPException(400, "标题不能为空")
+        parent = store.node_by_id(conn, payload.parent_id)
+        if parent is None or int(parent["subject_id"]) != int(payload.subject_id):
+            raise HTTPException(404, "父节点不存在")
+        if str(parent["status"]) != "active" or str(parent["kind"]) == "inbox":
+            raise HTTPException(400, "这个节点下面不能加子节点")
+        child_kind = {"chapter": "section", "section": "leaf"}.get(str(parent["kind"]))
+        if child_kind is None:
+            raise HTTPException(400, "最多三层：叶子下面不再加子节点")
+        with conn:
+            node_id = store.insert_node(
+                conn,
+                int(payload.subject_id),
+                title,
+                parent_id=int(parent["id"]),
+                kind=child_kind,
+                summary=(payload.summary or "").strip() or None,
+                origin="manual",
+            )
+            store.add_alias(conn, node_id, title)
+        return {"ok": True, "node": store.node_by_id(conn, node_id)}
 
     @app.get("/api/tree/{subject_id}")
     def api_tree(subject_id: int, conn=Depends(get_conn)):

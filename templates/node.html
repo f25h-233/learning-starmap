@@ -29,6 +29,15 @@
     </ul>
     {% endif %}
 
+    {% if node.kind in ('chapter', 'section') %}
+    <h3>加子节点</h3>
+    <form class="inline-form" onsubmit="addChildNode(event, {{ node.id }}, {{ node.subject_id }})">
+      <input type="text" name="title" placeholder="新{{ '节' if node.kind == 'chapter' else '知识点' }}标题" required>
+      <button class="btn btn-small" type="submit">加</button>
+      <span class="hint" id="child-hint"></span>
+    </form>
+    {% endif %}
+
     <h3>挂在这里的卡（{{ cards | length }}）</h3>
     {% if cards %}
       {% for c in cards %}

@@ -483,6 +483,21 @@ async function uploadMaterial(event, subjectId) {
   }
 }
 
+// ── 手动加子节点：树被压平后想补细的出口 ─────────────────
+async function addChildNode(event, parentId, subjectId) {
+  event.preventDefault();
+  const input = event.target.querySelector('input[name=title]');
+  const hint = document.getElementById('child-hint');
+  const title = (input && input.value ? input.value : '').trim();
+  if (!title) return;
+  try {
+    await postJSON('/api/nodes', { subject_id: subjectId, parent_id: parentId, title });
+    window.location.reload();
+  } catch (err) {
+    if (hint) hint.textContent = '没加上：' + err.message;
+  }
+}
+
 // ── 嵌入索引：点了之后轮询进度，别做成没反馈的长任务 ─────
 async function reindexEmbed(subjectId) {
   const hint = document.getElementById('embed-hint');
