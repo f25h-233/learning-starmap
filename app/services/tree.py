@@ -78,16 +78,25 @@ def _children_of(item: dict) -> list:
 
 
 def _pick_page(value: Any) -> int | None:
-    """模型给的 source_page → 页码。'p.12' / '第 12 页' / 12 都认；其它当没有。"""
+    """模型给的 source_page → 页码。
+
+    只认干净的数字：12 / 12.0 / '12' / 'p.12' / 'P 12' / '第 12 页'。
+    '1.2' / '12.0' / '1-2' 一律当没有——不能剥掉非数字再拼接，
+    否则 '1.2' 会拼成 12、'12.0' 会拼成 120，恰好撞上真正送出的页，静默写错出处。
+    """
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, int):
         return value if value > 0 else None
-    digits = re.sub(r"\D", "", str(value))
-    if not digits:
-        return None
-    page = int(digits)
-    return page if page > 0 else None
+    if isinstance(value, float):
+        return int(value) if value.is_integer() and value > 0 else None
+    if isinstance(value, str):
+        match = re.fullmatch(r"(?:[pP]\.?\s*|第\s*)?(\d+)\s*(?:页)?", value)
+        if not match:
+            return None
+        page = int(match.group(1))
+        return page if page > 0 else None
+    return None
 
 
 def _walk(
@@ -142,8 +151,14 @@ def _walk(
                 store.add_alias(conn, node_id, alias_text)
 
         # 模型说这个节点来自哪一页：只认真正送出去的页码；判不了就计数，不静默写
-        page = _pick_page(item.get("source_page"))
-        if page is not None:
+        raw_page = item.get("source_page")
+        page = _pick_page(raw_page)
+        if page is None:
+            # 显式写了 source_page 却解析不出页码（'1.2' / 12.5 / '12.0'…）也算对不上，
+            # 否则模型编的花样页码会从统计里消失；字段缺席 / null 才是「没给」。
+            if raw_page is not None:
+                source_ctx["unmatched"] += 1
+        else:
             owners = source_ctx["page_to_materials"].get(page) or []
             if len(owners) == 1:
                 conn.execute(

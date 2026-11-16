@@ -665,6 +665,8 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
                 replace=payload.replace,
                 pages=payload.pages,
             )
+        except ValueError as exc:
+            raise HTTPException(400, f"生成树失败：{exc}") from exc
         except Exception as exc:
             raise HTTPException(502, f"生成树失败：{exc}") from exc
 

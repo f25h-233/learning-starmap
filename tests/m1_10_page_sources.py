@@ -16,7 +16,7 @@ import harness
 from PIL import Image, ImageDraw
 
 settings = harness.temp_settings()
-harness.client(settings)
+client = harness.client(settings)
 
 from app import db, store
 from app.services import materials as materials_svc
@@ -106,6 +106,38 @@ print("④ 提示词已经要求 source_page")
 prompt = (Path(__file__).resolve().parent.parent / "app" / "prompts" / "tree.md").read_text(encoding="utf-8")
 harness.check("tree.md 有 source_page", "source_page" in prompt)
 harness.check("tree.md 要求实际看到的页码", "实际看到" in prompt)
+
+print("⑤ _pick_page：只认干净页码")
+harness.check('"12" → 12', tree_svc._pick_page("12") == 12, str(tree_svc._pick_page("12")))
+harness.check('"p.12" → 12', tree_svc._pick_page("p.12") == 12, str(tree_svc._pick_page("p.12")))
+harness.check('"第 12 页" → 12', tree_svc._pick_page("第 12 页") == 12, str(tree_svc._pick_page("第 12 页")))
+harness.check("12.0 → 12", tree_svc._pick_page(12.0) == 12, str(tree_svc._pick_page(12.0)))
+harness.check('"1.2" 拒绝', tree_svc._pick_page("1.2") is None, str(tree_svc._pick_page("1.2")))
+harness.check('"1-2" 拒绝', tree_svc._pick_page("1-2") is None, str(tree_svc._pick_page("1-2")))
+harness.check("12.5 拒绝", tree_svc._pick_page(12.5) is None, str(tree_svc._pick_page(12.5)))
+harness.check('"12.0" 拒绝', tree_svc._pick_page("12.0") is None, str(tree_svc._pick_page("12.0")))
+
+print("⑥ 碰撞回归：\"1.2\" 不能变成 p.12")
+ink12 = materials_svc.save_material(conn, settings, mid, "ink12.pdf", make_pdf(["ink"] * 12))
+mock_collision = {
+    "chapters": [
+        {"title": "第一章 撞页", "slug": "ch-collision", "summary": "", "source_page": "1.2"}
+    ]
+}
+harness.set_mock_response(settings, "tree", json.dumps(mock_collision, ensure_ascii=False))
+result3 = tree_svc.build_tree(conn, settings, mid, [int(ink12["id"])], pages="1-12")
+harness.check("written = 0", result3["sources_written"] == 0, str(result3))
+harness.check("unmatched = 1", result3["sources_unmatched"] == 1, str(result3))
+harness.check("node_source 还是空的", db.scalar(conn, "SELECT COUNT(*) FROM node_source", (), 0) == 0,
+              str(db.scalar(conn, "SELECT COUNT(*) FROM node_source", (), 0)))
+
+print("⑦ API：全空白材料返回 400")
+resp = client.post(
+    "/api/tree/build",
+    json={"subject_id": mid, "material_ids": [int(allblank["id"])], "pages": "1,2"},
+)
+harness.check("HTTP 400", resp.status_code == 400, str(resp.status_code))
+harness.check("detail 提到没有可读内容", "没有可读内容" in str(resp.json().get("detail")), str(resp.json()))
 
 conn.close()
 raise SystemExit(harness.finish("T2 空白页拦截与页面出处"))
