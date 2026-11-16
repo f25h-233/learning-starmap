@@ -15,7 +15,7 @@ from typing import Any, Sequence
 
 from .. import embed, store
 from ..config import Settings
-from ..textutil import parse_tags
+from ..textutil import make_snippet, parse_tags
 
 RRF_K = 60
 
@@ -125,9 +125,75 @@ def search_nodes(
     return [found[i] for i in ids if i in found][:limit]
 
 
+def _load_messages(
+    conn, ids: Sequence[int], query: str, *, subject_id: int | None, limit: int
+) -> list[dict]:
+    if not ids:
+        return []
+    marks = ",".join("?" for _ in ids)
+    sql = (
+        "SELECT m.id, m.session_id, m.seq, m.role, m.content, m.created_at, "
+        "s.title AS session_title, s.subject_id "
+        "FROM message m JOIN session s ON s.id = m.session_id "
+        f"WHERE m.id IN ({marks})"
+    )
+    params: list[Any] = list(ids)
+    if subject_id is not None:
+        sql += " AND s.subject_id = ?"
+        params.append(subject_id)
+    found = {int(row["id"]): row for row in store.rows(conn, sql, params)}
+    out: list[dict] = []
+    for message_id in ids:
+        row = found.get(message_id)
+        if row is None:
+            continue
+        row["snippet"] = make_snippet(row.get("content"), query)
+        out.append(row)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def search_messages(
+    conn,
+    settings: Settings,
+    query: str,
+    *,
+    subject_id: int | None = None,
+    limit: int = 10,
+) -> list[dict]:
+    query = (query or "").strip()
+    if not query:
+        return []
+    keyword_ids = [
+        int(row["id"])
+        for row in store.like_search_messages(
+            conn, query, subject_id=subject_id, limit=limit * 3
+        )
+    ]
+    if len(query) < 3:
+        # trigram 索引不到 3 字以下，向量路对短词的收益也不稳；直接走关键词
+        return _load_messages(conn, keyword_ids, query, subject_id=subject_id, limit=limit)
+    keyword_hits = [f"message:{message_id}" for message_id in keyword_ids]
+    vector_hits = [
+        key
+        for key, _distance in embed.search(conn, settings, query, k=limit * 3)
+        if key.startswith("message:")
+    ]
+    fused = rrf_fuse([keyword_hits, vector_hits])
+    ids: list[int] = []
+    for key, _score in fused:
+        try:
+            ids.append(int(key.split(":", 1)[1]))
+        except (ValueError, IndexError):
+            continue
+    return _load_messages(conn, ids, query, subject_id=subject_id, limit=limit)
+
+
 def search_all(conn, settings: Settings, query: str, *, subject_id: int | None = None, limit: int = 10) -> dict:
     return {
         "query": query,
         "cards": search_cards(conn, settings, query, subject_id=subject_id, limit=limit),
         "nodes": search_nodes(conn, settings, query, subject_id=subject_id, limit=limit),
+        "messages": search_messages(conn, settings, query, subject_id=subject_id, limit=limit),
     }

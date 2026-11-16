@@ -6,7 +6,7 @@
   <div class="panel-head"><h2>搜索</h2></div>
   <form class="inline-form" method="get" action="/search">
     <input type="hidden" name="subject" value="{{ subject.slug }}">
-    <input type="search" name="q" value="{{ q }}" placeholder="搜知识点、卡片的触发与动作…" autofocus>
+    <input type="search" name="q" value="{{ q }}" placeholder="搜知识点、卡片、会话原文…" autofocus>
     <button class="btn" type="submit">搜</button>
   </form>
   <p class="muted small">
@@ -15,6 +15,17 @@
   </p>
 
   {% if q %}
+    <h3>会话消息（{{ result.messages | length }}）</h3>
+    {% if result.messages %}
+      <ul class="plain-list">
+        {% for m in result.messages %}
+        <li>
+          <a href="/chat?subject={{ subject.slug }}&session_id={{ m.session_id }}&msg={{ m.id }}&from=search&q={{ q | urlencode }}">{{ m.snippet }}</a>
+          <small class="muted">{{ '我' if m.role == 'user' else '老师' }} · {{ m.session_title or '未命名会话' }} · {{ m.created_at[:16] | replace('T', ' ') }}</small>
+        </li>
+        {% endfor %}
+      </ul>
+    {% else %}<p class="muted small">没有命中。</p>{% endif %}
     <h3>知识点（{{ result.nodes | length }}）</h3>
     {% if result.nodes %}
       <ul class="plain-list">
