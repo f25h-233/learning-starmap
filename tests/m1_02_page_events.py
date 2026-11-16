@@ -81,6 +81,22 @@ print("③ 搜索结果的链接带 from/q")
 # 偏差：洛必达只出现在 message 里，search_all 不搜消息；改用 fixture 里真实存在的节点标题词。
 search_html = client.get("/search?subject=math&q=观测测试").text
 harness.check("节点/卡片链接带 from=search", "from=search" in search_html)
+
+print("④ 卡片链接也能直接点开，并记 search_open")
+conn2 = db.connect(settings.db_path)
+card_id = store.insert_card(
+    conn2, {"subject_id": mid, "card_type": "move", "title": "洛必达卡片", "status": "active"}
+)
+conn2.commit()
+conn2.close()
+before_views = count("card_view")
+before_opens = count("search_open")
+search_cards_html = client.get("/search?subject=math&q=洛必达卡片").text
+harness.check("卡片链接带 from=search", f"/card/{card_id}?from=search" in search_cards_html,
+              search_cards_html[:300])
+client.get(f"/card/{card_id}?from=search&q=洛必达卡片")
+harness.check("card_view +1", count("card_view") == before_views + 1, str(count("card_view")))
+harness.check("search_open +1", count("search_open") == before_opens + 1, str(count("search_open")))
 conn.close()
 
 raise SystemExit(harness.finish("T2 页面埋点"))

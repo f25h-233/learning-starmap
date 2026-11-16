@@ -51,12 +51,17 @@ harness.check("消息链接带 msg 锚点", f"msg={user['id']}" in html, html[:3
 expected_q = quote("洛必达")
 harness.check("链接里的查询词已转义", f"q={expected_q}" in html, expected_q)
 
-print("④ 带 & 的查询词不破坏链接")
+print("④ 带 & 的查询词不破坏链接，且钉住命中的消息 id")
 conn = db.connect(settings.db_path)
-store.add_message(conn, session_id, "user", "洛必达&极限 转义测试")
+extra = store.add_message(conn, session_id, "user", "洛必达&极限 转义测试")
 conn.commit()
 conn.close()
 html2 = client.get("/search", params={"subject": "math", "q": "洛必达&极限"}).text
-harness.check("& 被转义成 %26", "q=%E6%B4%9B%E5%BF%85%E8%BE%BE%26%E6%9E%81%E9%99%90" in html2, "未找到转义后的 q")
+escaped = quote("洛必达&极限")
+harness.check("& 被转义成 %26",
+              f"q={escaped}" in html2, "未找到转义后的 q")
+harness.check("同一条链接里钉住消息 id",
+              f"msg={extra['id']}&from=search&q={escaped}" in html2,
+              html2[:500])
 
 raise SystemExit(harness.finish("T4 消息检索服务"))

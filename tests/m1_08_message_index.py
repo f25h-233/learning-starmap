@@ -90,6 +90,19 @@ api_ids = [int(m["id"]) for m in api_body.get("messages") or []]
 harness.check(
     "向量路命中（RRF 融合生效）", int(last_user["id"]) in api_ids, str(api_body)[:300]
 )
+
+print("⑤ 空内容与纯图消息不索引")
+from app.services import indexer as indexer_svc
+harness.check("空字符串不索引",
+              indexer_svc.index_message(conn, settings, {"id": 900001, "content": "   "}) is False)
+img_msg = store.add_message(conn, session_id, "user", "", parts=[{"type": "image", "path": "/media/x.png"}])
+conn.commit()
+harness.check("纯图消息不索引",
+              indexer_svc.index_message(conn, settings, img_msg) is False)
+space = db.one(conn, "SELECT table_name FROM embedding_space WHERE model = ?", ("qwen3-embedding:0.6b",))
+keys4 = {r["item_key"] for r in db.rows(conn, f'SELECT item_key FROM "{space["table_name"]}"')} if space else set()
+harness.check("没有 900001 键", "message:900001" not in keys4, str(keys4))
+harness.check("没有纯图消息键", f"message:{img_msg['id']}" not in keys4, str(keys4))
 conn.close()
 fake.stop()
 

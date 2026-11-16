@@ -157,6 +157,7 @@ function bindComposer(sessionId) {
     }
     messagesEl.appendChild(article);
     scrollDown(true);
+    return article;
   }
 
   function appendAssistantSkeleton() {
@@ -260,7 +261,7 @@ function bindComposer(sessionId) {
         imagePaths.push((await res.json()).path);
       }
 
-      appendUser(text, localFiles);
+      const userArticle = appendUser(text, localFiles);
       files = [];
       renderThumbs();
       textarea.value = '';
@@ -293,6 +294,8 @@ function bindComposer(sessionId) {
           }
           ui.body.textContent += evt.delta;
           scrollDown(false);
+        } else if (evt.type === 'user' && evt.message_id) {
+          userArticle.dataset.messageId = evt.message_id;
         } else if (evt.type === 'done') {
           settle();
           finished = true;

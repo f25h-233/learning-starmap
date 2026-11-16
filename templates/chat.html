@@ -137,7 +137,7 @@
 <script>
   window.STARMAP_SESSION_ID = {{ session.id }};
   window.STARMAP_DRAFT_COUNT = {{ drafts | length }};
-  window.STARMAP_FOCUS_MSG = {{ focus_message_id or 'null' }};
+  window.STARMAP_FOCUS_MSG = {{ focus_message_id | tojson }};
   bindComposer({{ session.id }});
 </script>
 {% endblock %}

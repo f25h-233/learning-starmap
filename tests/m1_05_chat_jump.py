@@ -46,4 +46,15 @@ harness.check("app.js 读取 STARMAP_FOCUS_MSG", "STARMAP_FOCUS_MSG" in js)
 harness.check("app.js 滚到消息并加类", "scrollIntoView" in js and "classList.add('flash')" in js)
 harness.check("app.css 有 .msg.flash", ".msg.flash" in css)
 
+print("④ 模板用 |tojson 注入焦点 id")
+template = (Path(__file__).resolve().parent.parent / "templates" / "chat.html").read_text(encoding="utf-8")
+harness.check("STARMAP_FOCUS_MSG 走 tojson", "focus_message_id | tojson" in template, template[-300:])
+
+print("⑤ 流式先发用户消息 id，动态气泡可被定位")
+resp = client.post(f"/api/chat/{s1}/stream", json={"text": "极限怎么算", "image_paths": []})
+body = resp.text
+harness.check("流式响应含 user 事件", '"type": "user"' in body and '"message_id"' in body, body[:300])
+harness.check("app.js 设置动态用户气泡的 data-message-id",
+              "userArticle.dataset.messageId = evt.message_id" in js, "")
+
 raise SystemExit(harness.finish("T5 聊天跳转"))

@@ -165,6 +165,7 @@ def stream_turn(
     user_message = store.add_message(conn, session_id, "user", text, parts=stored_parts or None)
     indexer.index_message(conn, settings, user_message)
     _auto_title(conn, session_id, text or "（图片）")
+    yield {"type": "user", "message_id": int(user_message["id"])}
 
     messages: list[dict] = [{"role": "system", "content": prompts.load("chat_system")}]
     messages.extend(_history_for_llm(conn, session_id))
