@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from . import config, db, embed, store
 from .services import cards as cards_svc
+from .services import indexer as indexer_svc
 from .services import observe as observe_svc
 from .services import chat as chat_svc
 from .services import materials as materials_svc
@@ -372,6 +373,7 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
                 "materials",
                 subj,
                 materials=store.list_materials(conn, int(subj["id"])),
+                embed_progress=indexer_svc.get_progress(conn),
             ),
         )
 
@@ -559,6 +561,37 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
             mime=file.content_type,
         )
         return {"ok": True, "material": material}
+
+    @app.post("/api/embed/reindex")
+    def api_embed_reindex(
+        background: BackgroundTasks,
+        subject_id: int | None = None,
+        conn=Depends(get_conn),
+    ):
+        indexer_svc.set_progress(conn, {"status": "queued", "done": 0, "total": None})
+
+        def _run() -> None:
+            bg_conn = db.connect(settings.db_path)
+            try:
+                indexer_svc.reindex_all(bg_conn, settings, subject_id)
+            except Exception as exc:  # noqa: BLE001 —— 后台任务不能把异常吞成静默失败
+                indexer_svc.set_progress(
+                    bg_conn,
+                    {
+                        "status": "error",
+                        "error": str(exc)[:500],
+                        "finished_at": db.utcnow(),
+                    },
+                )
+            finally:
+                bg_conn.close()
+
+        background.add_task(_run)
+        return {"ok": True, "started": True}
+
+    @app.get("/api/embed/reindex")
+    def api_embed_reindex_status(conn=Depends(get_conn)):
+        return indexer_svc.get_progress(conn)
 
     @app.post("/api/chat/{session_id}/stream")
     def api_stream(session_id: int, payload: TurnIn):

@@ -58,6 +58,19 @@ extract = ["commandcode:deepseek/deepseek-v4.1-flash"]
 要换厂商就加一个 `[providers.xxx]`，再把 `[task_models]` 指过去。**代码里没有任何模型字面量**，
 也没有写死某家协议——只要它是 OpenAI 兼容的 `/chat/completions` 就能用。
 
+## 嵌入（可选；装好后检索升级为双路）
+
+本机装 [Ollama](https://ollama.com/) 后拉模型（命令行执行）：
+
+    ollama pull qwen3-embedding:0.6b
+
+`/api/health` 的 `embed.available` 变 true，检索自动从「只有关键词」升级为
+「关键词 + 向量」双路 RRF（`sqlite-vec` + `fts5(trigram)`，同一个 `.db`）。
+装不上也不影响使用：整条向量路自动退化，只走关键词，不报错。
+
+装好后在「材料」页点一次「重建嵌入索引」（或 `POST /api/embed/reindex`），
+进度在同一个地方轮询显示。之后新消息、新确认的卡、新建的树会自动增量索引。
+
 ## 材料：文本和图片是等价的输入
 
 材料不一定是文本。原生多模态模型对文字和图片一视同仁，所以这里**不做 OCR 中转**：

@@ -483,6 +483,30 @@ async function uploadMaterial(event, subjectId) {
   }
 }
 
+// ── 嵌入索引：点了之后轮询进度，别做成没反馈的长任务 ─────
+async function reindexEmbed(subjectId) {
+  const hint = document.getElementById('embed-hint');
+  try {
+    await postJSON('/api/embed/reindex?subject_id=' + subjectId, {});
+    if (hint) hint.textContent = '已开始建索引，进度自动刷新…';
+    const timer = setInterval(async () => {
+      try {
+        const data = await (await fetch('/api/embed/reindex')).json();
+        if (hint) {
+          hint.textContent = '建索引：' + data.status +
+            (data.total ? ' ' + (data.done || 0) + '/' + data.total : '');
+        }
+        if (data.status === 'done' || data.status === 'error') {
+          clearInterval(timer);
+          if (data.status === 'done') setTimeout(() => window.location.reload(), 800);
+        }
+      } catch (err) { /* 继续等 */ }
+    }, 1500);
+  } catch (err) {
+    alert('启动失败：' + err.message);
+  }
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   renderMath(document);
 });

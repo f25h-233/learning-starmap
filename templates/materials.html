@@ -61,6 +61,20 @@
     <button class="btn" onclick="buildTree({{ subject.id }}, {{ materials | map(attribute='id') | list }}, false, document.getElementById('page-range').value)">用全部材料生成</button>
     <div class="hint" id="tree-hint"></div>
     {% endif %}
+    <h3>嵌入索引</h3>
+    <p class="muted small" id="embed-status">
+      {% if embed_status.available %}
+        模型在线：{{ embed_status.model }}
+        {% if embed_progress.status == 'running' %} · 正在重建 {{ embed_progress.done }}/{{ embed_progress.total }}{% endif %}
+        {% if embed_progress.status == 'done' %} · 上次建完 {{ embed_progress.done }} 条{% endif %}
+        {% if embed_progress.status == 'error' %} · 上次失败：{{ embed_progress.error }}{% endif %}
+      {% else %}
+        Ollama 未就绪。先安装 Ollama 并执行 <code>ollama pull {{ embed_status.model }}</code>，检索会自动升级为双路。
+      {% endif %}
+    </p>
+    <button class="btn btn-small" onclick="reindexEmbed({{ subject.id }})"
+            {{ 'disabled' if not embed_status.available else '' }}>重建嵌入索引</button>
+    <div class="hint" id="embed-hint"></div>
     <h3>换成粗骨架</h3>
     <p class="muted small">材料没到手时先要一副能用的粗骨架，之后整棵替换（替换会按 slug 重挂卡片）。</p>
     <button class="btn" onclick="buildTree({{ subject.id }}, [], false)">生成粗骨架</button>
