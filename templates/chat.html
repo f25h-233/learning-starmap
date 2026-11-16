@@ -18,6 +18,14 @@
       <a href="/materials?subject={{ subject.slug }}">材料</a>
       <a href="/search?subject={{ subject.slug }}">搜索</a>
     </nav>
+    <label class="drawer-subject">
+      <span>学科</span>
+      <select onchange="location.href='/chat?subject=' + this.value">
+        {% for s in subjects %}
+        <option value="{{ s.slug }}" {{ 'selected' if s.slug == subject.slug else '' }}>{{ s.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
     <ul class="session-list">
       {% for s in sessions %}
       <li>
@@ -95,20 +103,21 @@
         <button type="button" class="btn btn-small primary" id="marker-confirm">确认提交</button>
       </div>
       <div class="composer-thumbs" id="composer-thumbs"></div>
-      <textarea name="text" rows="2" placeholder="问点什么…可以直接粘图（Ctrl+Enter 发送）"></textarea>
-      <div class="composer-actions">
+      <div class="composer-row">
         <button type="button" class="icon-btn" id="marker-btn"
-                title="划重点：点一下，光标变笔；按住拖过高亮；滚轮调笔宽" aria-label="划重点">
+                title="划重点：点一下，光标变笔；按住拖过高亮" aria-label="划重点">
           <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
             <path fill="currentColor" d="M3 17.25V21h3.75L17.8 9.94l-3.74-3.75L3 17.25zM20.7 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/>
           </svg>
         </button>
-        <label class="btn btn-small attach">附图
+        <textarea name="text" rows="1" placeholder="问点什么…"></textarea>
+        <label class="attach" title="附图/拍照" aria-label="附图/拍照">
+          <span aria-hidden="true">+</span>
           <input type="file" id="image-input" accept="image/*" multiple hidden>
         </label>
-        <span class="hint" id="hint"></span>
-        <button class="btn primary" type="submit" id="send-btn">发送</button>
+        <button class="btn primary" type="submit" id="send-btn" aria-label="发送"><span aria-hidden="true">↑</span></button>
       </div>
+      <span class="hint" id="hint"></span>
     </form>
   </section>
 

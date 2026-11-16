@@ -129,9 +129,6 @@ function bindComposer(sessionId) {
   const form = document.getElementById('composer');
   if (!form) return;
   const textarea = form.querySelector('textarea');
-  if (textarea && window.matchMedia('(max-width: 760px)').matches) {
-    textarea.placeholder = '问点什么…可以附图或拍照';
-  }
   const fileInput = document.getElementById('image-input');
   const thumbs = document.getElementById('composer-thumbs');
   const sendBtn = document.getElementById('send-btn');
