@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Iterable
 
 from .. import prompts, store
@@ -17,7 +18,7 @@ from ..config import Settings
 from ..db import insert, utcnow
 from ..llm import complete_json
 from ..textutil import clean_text, make_slug
-from .materials import material_parts
+from .materials import material_parts_detail, read_material_text
 
 MAX_DEPTH = 3  # 章 / 节 / 叶子
 
@@ -32,13 +33,29 @@ MATERIAL_NOTE = (
 )
 
 
-def _gather_parts(settings: Settings, materials: Iterable[dict], pages: str | None) -> list[dict]:
-    """材料 → 消息内容块。文本材料给文本，扫描件给扫描页的图，两者一视同仁。"""
+def _gather_parts(
+    settings: Settings, materials: Iterable[dict], pages: str | None
+) -> tuple[list[dict], bool, list[dict]]:
+    """材料 → 消息内容块。返回 (parts, has_content, sources)。
+
+    sources 只记录**真正送出去的扫描页**：source_page → material 的映射靠它。
+    模型给出没送过的页码时不能静默写进 node_source。
+    """
     parts: list[dict] = []
+    has_content = False
+    sources: list[dict] = []
     for material in materials:
-        material_parts_list, _is_image = material_parts(settings, material, pages=pages)
-        parts.extend(material_parts_list)
-    return parts
+        info = material_parts_detail(settings, material, pages=pages)
+        parts.extend(info["parts"])
+        has_content = has_content or bool(info["has_text"] or info["has_image"])
+        sources.append(
+            {
+                "material_id": int(material["id"]),
+                "sent_pages": list(info["sent_pages"]),
+                "skipped_pages": list(info["skipped_pages"]),
+            }
+        )
+    return parts, has_content, sources
 
 
 def _validate(data: Any) -> None:
@@ -60,6 +77,19 @@ def _children_of(item: dict) -> list:
     return []
 
 
+def _pick_page(value: Any) -> int | None:
+    """模型给的 source_page → 页码。'p.12' / '第 12 页' / 12 都认；其它当没有。"""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    digits = re.sub(r"\D", "", str(value))
+    if not digits:
+        return None
+    page = int(digits)
+    return page if page > 0 else None
+
+
 def _walk(
     conn,
     subject_id: int,
@@ -68,7 +98,8 @@ def _walk(
     items: list,
     depth: int,
     origin: str,
-    counter: list[int],
+    counter: dict,
+    source_ctx: dict,
 ) -> int:
     made = 0
     for index, item in enumerate(items, start=1):
@@ -97,7 +128,9 @@ def _walk(
             origin=origin,
         )
         node = store.node_by_id(conn, node_id)
-        counter[0] += 1
+        counter["nodes"] += 1
+        if kind == "leaf":
+            counter["leaves"] += 1
         made += 1
 
         store.add_alias(conn, node_id, title)
@@ -107,6 +140,19 @@ def _walk(
             alias_text = clean_text(alias, 120)
             if alias_text:
                 store.add_alias(conn, node_id, alias_text)
+
+        # 模型说这个节点来自哪一页：只认真正送出去的页码；判不了就计数，不静默写
+        page = _pick_page(item.get("source_page"))
+        if page is not None:
+            owners = source_ctx["page_to_materials"].get(page) or []
+            if len(owners) == 1:
+                conn.execute(
+                    "INSERT INTO node_source(node_id, material_id, locator, created_at) VALUES (?,?,?,?)",
+                    (node_id, owners[0], f"p.{page}", utcnow()),
+                )
+                source_ctx["written"] += 1
+            else:
+                source_ctx["unmatched"] += 1
 
         if children:
             made += _walk(
@@ -118,6 +164,7 @@ def _walk(
                 depth + 1,
                 origin,
                 counter,
+                source_ctx,
             )
     return made
 
@@ -165,7 +212,13 @@ def build_tree(
         raise ValueError(f"学科不存在：{subject_id}")
 
     materials = store.materials_by_ids(conn, material_ids or [])
-    parts = _gather_parts(settings, materials, pages)
+    parts, has_content, sources = _gather_parts(settings, materials, pages)
+    if materials and not has_content:
+        skipped = sorted({p for item in sources for p in item["skipped_pages"]})
+        if skipped:
+            detail = "、".join(str(p) for p in skipped)
+            raise ValueError(f"所选材料没有可读内容（空白页已跳过：{detail}），没有调用模型")
+        raise ValueError("所选材料没有可读内容，没有调用模型")
     mode = "material" if materials else "skeleton"
 
     prompt = prompts.render(
@@ -216,7 +269,11 @@ def build_tree(
             (subject_id,),
         )
 
-    counter = [0]
+    counter = {"nodes": 0, "leaves": 0}
+    source_ctx = {"page_to_materials": {}, "written": 0, "unmatched": 0}
+    for item in sources:
+        for page in item["sent_pages"]:
+            source_ctx["page_to_materials"].setdefault(int(page), []).append(int(item["material_id"]))
     try:
         with conn:
             made = _walk(
@@ -228,11 +285,12 @@ def build_tree(
                 0,
                 mode,
                 counter,
+                source_ctx,
             )
             unresolved = _remap_cards(conn, subject_id, build_id, old_nodes) if old_nodes else []
             conn.execute(
                 "UPDATE tree_build SET status = 'done', node_count = ?, finished_at = ? WHERE id = ?",
-                (made, utcnow(), build_id),
+                (counter["nodes"], utcnow(), build_id),
             )
     except Exception as exc:
         with conn:
@@ -248,8 +306,12 @@ def build_tree(
     return {
         "tree_build_id": build_id,
         "mode": mode,
-        "nodes": counter[0],
+        "nodes": counter["nodes"],
+        "leaves": counter["leaves"],
         "unresolved_remaps": len(unresolved),
+        "sources_written": source_ctx["written"],
+        "sources_unmatched": source_ctx["unmatched"],
+        "skipped_pages": sorted({p for item in sources for p in item["skipped_pages"]}),
         "model": result.model,
         "tokens_in": result.tokens_in,
         "tokens_out": result.tokens_out,
