@@ -26,6 +26,22 @@ cd D:\github\free_workspace\learning-starmap
 
 浏览器打开 <http://127.0.0.1:8765>。
 
+### 一键启动（Windows）
+
+双击仓库根目录的 `start.bat`，或命令行运行：
+
+```bat
+start.bat
+```
+
+它会先检查 8765 端口：
+
+- 如果占用者是本项目的 `run.py` / `app.main`，按 PID 杀掉再启动；
+- 如果端口被别的程序占着，**拒绝杀**并提示你手动处理；
+- 健康检查通过后自动打开浏览器。
+
+只想看它会做什么、不真杀不真起：`start.bat --dry-run`；不想自动开浏览器：`start.bat --no-browser`。
+
 第一次跑会自动建库、建两个学科（高等数学 / Python）。数据都在 `data/`：
 
 ```
