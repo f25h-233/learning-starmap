@@ -21,6 +21,30 @@ from ..config import Settings
 PDF_MAX_PAGES = 400
 PDF_MAX_CHARS = 2_000_000
 
+# ── 空白页防线（spec M1-4 / H5）────────────────────────────────────────
+# 实测（同济高数上册扫描件）：空白页 p17 墨迹 0.0000%，正文页 p12/p13/p100 为 2.3–2.9%，
+# 页图解码 10–33ms/页。阈值取 0.1%，两类之间有一到两个数量级的空隙。
+INK_MAX_GRAY = 128     # 灰度 < 128 记作墨迹
+INK_RATIO_MIN = 0.001  # 0.1%
+
+
+def ink_ratio(image_bytes: bytes) -> float:
+    """墨迹占比：灰度 <128 的像素 / 总像素。
+
+    解码失败返回 1.0（保守：宁可把图送出去，也不误杀一页可能有内容的东西）。
+    """
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as image:
+            histogram = image.convert("L").histogram()
+    except Exception:
+        return 1.0
+    total = sum(histogram)
+    if not total:
+        return 1.0
+    return sum(histogram[:INK_MAX_GRAY]) / total
+
 
 def _decode_bytes(data: bytes) -> str:
     for encoding in ("utf-8-sig", "utf-8", "gb18030", "utf-16"):
@@ -216,6 +240,82 @@ def parse_page_spec(spec: str | None, total: int, default_count: int = 6) -> lis
     return seen[:50]  # 一次别塞太多图，token 会爆
 
 
+def material_parts_detail(
+    settings: "Settings",
+    material: dict,
+    *,
+    pages: str | None = None,
+    max_pages: int = 6,
+    text_limit: int = 40_000,
+    ink_min: float = INK_RATIO_MIN,
+) -> dict:
+    """把一份材料变成 content parts，并报告每一页的去向。
+
+    返回：
+      {"parts": list[dict], "has_image": bool, "has_text": bool,
+       "sent_pages": list[int], "skipped_pages": list[int]}
+
+    `skipped_pages` 包含两类：墨迹 < ink_min 的空白页，以及取不出图的页。
+    空白页在送模型之前就被拦下——实测视觉模型会把一页 0.0000% 墨迹的空白页
+    编成一整套目录和假页码。
+    """
+    import base64
+
+    title = material.get("title") or material.get("filename") or "材料"
+    info: dict = {
+        "parts": [],
+        "has_image": False,
+        "has_text": False,
+        "sent_pages": [],
+        "skipped_pages": [],
+    }
+    if material.get("text_path"):
+        text = read_material_text(settings, material, limit=text_limit)
+        if text.strip():
+            info["parts"].append({"type": "text", "text": f"### 材料：{title}\n{text}"})
+            info["has_text"] = True
+            return info
+
+    filename = material.get("filename")
+    if not filename:
+        info["parts"].append({"type": "text", "text": f"### 材料：{title}\n（没有可用的内容）"})
+        return info
+
+    path = settings.materials_dir / str(filename)
+    if path.suffix.lower() != ".pdf" or not path.is_file():
+        info["parts"].append({"type": "text", "text": f"### 材料：{title}\n（没有可用的内容）"})
+        return info
+
+    total = int(material.get("page_count") or 0) or page_count(path)
+    wanted = parse_page_spec(pages, total, max_pages) if pages else list(range(1, min(total, max_pages) + 1))
+    images: list[dict] = []
+    for page_no in wanted:
+        data = page_image(path, page_no)
+        if not data or ink_ratio(data) < ink_min:
+            info["skipped_pages"].append(page_no)
+            continue
+        images.append(
+            {
+                "type": "image_url",
+                "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(data).decode("ascii")},
+            }
+        )
+        info["sent_pages"].append(page_no)
+
+    sent_label = "、".join(str(n) for n in info["sent_pages"]) if info["sent_pages"] else "（无）"
+    header = (
+        f"### 材料：{title}（扫描件，共 {total} 页）\n"
+        f"下面是第 {sent_label} 页的扫描图，按页码顺序排列。直接看图，不要依赖任何文字层。"
+    )
+    if info["skipped_pages"]:
+        skipped_label = "、".join(str(n) for n in info["skipped_pages"])
+        header += f"\n（第 {skipped_label} 页没有可读内容，已跳过——不要在输出里补这些页。）"
+    info["parts"].append({"type": "text", "text": header})
+    info["parts"].extend(images)
+    info["has_image"] = bool(images)
+    return info
+
+
 def material_parts(
     settings: "Settings",
     material: dict,
@@ -225,49 +325,7 @@ def material_parts(
     text_limit: int = 40_000,
 ) -> tuple[list[dict], bool]:
     """把一份材料变成 content parts。返回 (parts, has_image)。"""
-    import base64
-
-    title = material.get("title") or material.get("filename") or "材料"
-    parts: list[dict] = []
-    if material.get("text_path"):
-        text = read_material_text(settings, material, limit=text_limit)
-        if text.strip():
-            parts.append({"type": "text", "text": f"### 材料：{title}\n{text}"})
-            return parts, False
-
-    filename = material.get("filename")
-    if not filename:
-        parts.append({"type": "text", "text": f"### 材料：{title}\n（没有可用的内容）"})
-        return parts, False
-
-    path = settings.materials_dir / str(filename)
-    if path.suffix.lower() != ".pdf" or not path.is_file():
-        parts.append({"type": "text", "text": f"### 材料：{title}\n（没有可用的内容）"})
-        return parts, False
-
-    total = int(material.get("page_count") or 0) or page_count(path)
-    wanted = parse_page_spec(pages, total, max_pages) if pages else list(range(1, min(total, max_pages) + 1))
-    page_label = "、".join(str(n) for n in wanted) if wanted else "（无）"
-    parts.append(
-        {
-            "type": "text",
-            "text": (
-                f"### 材料：{title}（扫描件，共 {total} 页）\n"
-                f"下面是第 {page_label} 页的扫描图，按页码顺序排列。"
-                "直接看图，不要依赖任何文字层。"
-            ),
-        }
+    info = material_parts_detail(
+        settings, material, pages=pages, max_pages=max_pages, text_limit=text_limit
     )
-    has_image = False
-    for page_no in wanted:
-        data = page_image(path, page_no)
-        if not data:
-            continue
-        parts.append(
-            {
-                "type": "image_url",
-                "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(data).decode("ascii")},
-            }
-        )
-        has_image = True
-    return parts, has_image
+    return info["parts"], bool(info["has_image"])
