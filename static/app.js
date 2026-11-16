@@ -502,11 +502,24 @@ async function addChildNode(event, parentId, subjectId) {
 async function reindexEmbed(subjectId) {
   const hint = document.getElementById('embed-hint');
   try {
-    await postJSON('/api/embed/reindex?subject_id=' + subjectId, {});
-    if (hint) hint.textContent = '已开始建索引，进度自动刷新…';
+    const started = await postJSON('/api/embed/reindex?subject_id=' + subjectId, {});
+    if (hint) {
+      hint.textContent = started.started === false
+        ? '已有索引任务在进行，直接看进度'
+        : '已开始建索引，进度自动刷新…';
+    }
+    let misses = 0;
+    let ticks = 0;
     const timer = setInterval(async () => {
+      ticks += 1;
+      if (ticks > 400) {  // 最多盯 10 分钟，别无限轮询
+        clearInterval(timer);
+        if (hint) hint.textContent = '进度盯太久了，刷新页面看结果';
+        return;
+      }
       try {
         const data = await (await fetch('/api/embed/reindex')).json();
+        misses = 0;
         if (hint) {
           hint.textContent = '建索引：' + data.status +
             (data.total ? ' ' + (data.done || 0) + '/' + data.total : '');
@@ -515,7 +528,13 @@ async function reindexEmbed(subjectId) {
           clearInterval(timer);
           if (data.status === 'done') setTimeout(() => window.location.reload(), 800);
         }
-      } catch (err) { /* 继续等 */ }
+      } catch (err) {
+        misses += 1;
+        if (misses >= 5) {
+          clearInterval(timer);
+          if (hint) hint.textContent = '进度查询连续失败，稍后刷新页面';
+        }
+      }
     }, 1500);
   } catch (err) {
     alert('启动失败：' + err.message);

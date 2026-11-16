@@ -34,6 +34,70 @@ def set_progress(conn, payload: dict) -> None:
     store.set_config(conn, REINDEX_KEY, json.dumps(payload, ensure_ascii=False))
 
 
+def reconcile_stale(conn) -> dict | None:
+    """进程重启后对账：上次的 queued/running 任务已经不可能在跑了。
+
+    不做这一步，in-flight 守卫会让后续 POST 永远返回 started=False，
+    只能手工清 app_config.embed_reindex（第一轮终审风险的落点）。
+    """
+    state = get_progress(conn)
+    if state.get("status") not in ("queued", "running"):
+        return None
+    payload = {
+        "status": "error",
+        "error": "上次索引任务未完成（进程重启），可重新发起",
+        "done": int(state.get("done") or 0),
+        "failed": int(state.get("failed") or 0),
+        "total": state.get("total"),
+        "started_at": state.get("started_at"),
+        "finished_at": db.utcnow(),
+    }
+    set_progress(conn, payload)
+    return payload
+
+
+def _live_keys(conn) -> set[str]:
+    """当前还应该存在的向量键。口径与 _items 一致：active 卡 / active 节点 / 非空消息。"""
+    keys = {f"card:{row['id']}" for row in store.rows(conn, "SELECT id FROM card WHERE status = 'active'")}
+    keys |= {f"node:{row['id']}" for row in store.rows(conn, "SELECT id FROM node WHERE status = 'active'")}
+    keys |= {
+        f"message:{row['id']}"
+        for row in store.rows(
+            conn,
+            "SELECT id FROM message WHERE role IN ('user', 'assistant') "
+            "AND TRIM(COALESCE(content, '')) <> ''",
+        )
+    }
+    return keys
+
+
+def prune_stale(conn, settings: Settings) -> int:
+    """删掉指向已不存在实体的向量（删除的卡、退役的节点、删掉的消息）。
+
+    换模型留下的旧空间不在这里处理：GC14 要求换模型重建全部向量，
+    旧表只是历史包袱，删它需要用户明确动作。
+    """
+    if not db.vec_available():
+        return 0
+    row = conn.execute(
+        "SELECT table_name FROM embedding_space WHERE model = ? ORDER BY id DESC LIMIT 1",
+        (embed.model_name(settings),),
+    ).fetchone()
+    if row is None:
+        return 0
+    table = str(row["table_name"])
+    try:
+        keys = [str(r["item_key"]) for r in conn.execute(f'SELECT item_key FROM "{table}"')]
+    except Exception:
+        return 0
+    live = _live_keys(conn)
+    stale = [key for key in keys if key not in live]
+    for key in stale:
+        conn.execute(f'DELETE FROM "{table}" WHERE item_key = ?', (key,))
+    conn.commit()
+    return len(stale)
+
+
 def _items(conn, subject_id: int | None) -> list[tuple[str, str]]:
     """待索引的 (item_key, text)。只收 active 卡、active 节点、非空 user/assistant 消息。"""
     items: list[tuple[str, str]] = []
@@ -168,11 +232,13 @@ def reindex_all(
         set_progress(conn, payload)
         return payload
 
+    pruned = prune_stale(conn, settings)
     payload = {
         "status": "done",
         "done": done,
         "failed": failed,
         "total": total,
+        "pruned": pruned,
         "started_at": started_at,
         "finished_at": db.utcnow(),
     }

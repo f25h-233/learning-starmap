@@ -71,4 +71,31 @@ state2 = client.get("/api/embed/reindex").json()
 harness.check("状态 = error", state2.get("status") == "error", str(state2))
 harness.check("错误信息提到 Ollama", "Ollama" in str(state2.get("error")), str(state2.get("error")))
 
+print("⑤ 按学科重建：第二学科不进来")
+fake2 = harness.FakeOllama()
+settings2 = harness.temp_settings(
+    embed={"enabled": True, "base_url": fake2.base_url, "model": "qwen3-embedding:0.6b", "timeout": 10}
+)
+client2 = harness.client(settings2)
+conn = db.connect(settings2.db_path)
+math2 = store.get_subject(conn, "math")
+python2 = store.get_subject(conn, "python")
+mid2, pid2 = int(math2["id"]), int(python2["id"])
+store.insert_card(conn, {"subject_id": mid2, "card_type": "move", "title": "数学卡", "status": "active"})
+store.insert_card(conn, {"subject_id": pid2, "card_type": "move", "title": "Python 卡", "status": "active"})
+conn.commit()
+embed.reset_health_cache()
+client2.post("/api/embed/reindex", params={"subject_id": mid2})
+space = db.one(conn, "SELECT table_name FROM embedding_space WHERE model = ?", ("qwen3-embedding:0.6b",))
+keys = {r["item_key"] for r in db.rows(conn, f'SELECT item_key FROM "{space["table_name"]}"')} if space else set()
+harness.check("只索引数学", len([k for k in keys if k.startswith("card:")]) == 1, str(keys))
+conn.close()
+fake2.stop()
+
+print("⑥ 离线时材料页按钮 disabled")
+settings3 = harness.temp_settings(embed={"enabled": False})
+client3 = harness.client(settings3)
+html3 = client3.get("/materials", params={"subject": "math"}).text
+harness.check("按钮带 disabled", "重建嵌入索引</button>" in html3 and "disabled" in html3, html3[:300])
+
 raise SystemExit(harness.finish("T7 嵌入索引"))

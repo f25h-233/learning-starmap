@@ -172,6 +172,7 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
         db.migrate(boot)
         for slug, name, desc in SEED_SUBJECTS:
             store.ensure_subject(boot, slug, name, desc)
+        indexer_svc.reconcile_stale(boot)
     finally:
         boot.close()
 
