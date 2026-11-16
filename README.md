@@ -44,14 +44,15 @@ start.bat
 
 ### 手机 / Tailscale（tailnet 内，不暴露公网）
 
-服务只监听 `127.0.0.1`，用 **Tailscale Serve** 反代一个 tailnet 内 HTTPS 地址：
+服务只监听 `127.0.0.1`。443 根路径留给 vigil（`127.0.0.1:8787`），学习星图单独占 8443：
 
 ```bash
-tailscale serve --bg 8765
+tailscale serve --bg 8787                  # vigil（已配可跳过）
+tailscale serve --bg --https=8443 8765     # 学习星图
 tailscale serve status
 ```
 
-本机当前地址：<https://f15h.tail324373.ts.net/>。手机装 Tailscale、登录同一账号后直接打开；
+星图地址：<https://f15h.tail324373.ts.net:8443/>。手机装 Tailscale、登录同一账号后直接打开；
 **不要用 `tailscale funnel`**（那会把服务暴露到公网）。手机端「附图」会调用系统相册/拍照选择器，
 图片先在浏览器里缩到长边 2048px（小图/截图不重编码）再上传；确认卡可以到「卡库 → 待确认」。
 
