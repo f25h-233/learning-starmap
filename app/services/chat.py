@@ -18,6 +18,7 @@ from typing import Any, Iterator
 from .. import prompts, store
 from ..config import Settings
 from ..llm import complete, stream as llm_stream
+from . import indexer
 
 MAX_HISTORY_MESSAGES = 24
 MAX_HISTORY_CHARS = 24_000
@@ -87,13 +88,14 @@ def send_turn(
             if part:
                 parts.append(part)
 
-    store.add_message(
+    user_message = store.add_message(
         conn,
         session_id,
         "user",
         text,
         parts=parts or None,
     )
+    indexer.index_message(conn, settings, user_message)
     _auto_title(conn, session_id, text or "（图片）")
 
     messages: list[dict] = [{"role": "system", "content": prompts.load("chat_system")}]
@@ -123,6 +125,7 @@ def send_turn(
         tokens_in=result.tokens_in,
         tokens_out=result.tokens_out,
     )
+    indexer.index_message(conn, settings, assistant)
     return {"message": assistant, "model": result.model, "latency_ms": result.latency_ms}
 
 
@@ -159,7 +162,8 @@ def stream_turn(
         raise ValueError(f"会话不存在：{session_id}")
 
     llm_parts, stored_parts = _image_parts(image_paths or [], settings)
-    store.add_message(conn, session_id, "user", text, parts=stored_parts or None)
+    user_message = store.add_message(conn, session_id, "user", text, parts=stored_parts or None)
+    indexer.index_message(conn, settings, user_message)
     _auto_title(conn, session_id, text or "（图片）")
 
     messages: list[dict] = [{"role": "system", "content": prompts.load("chat_system")}]
@@ -207,6 +211,7 @@ def stream_turn(
         tokens_out=usage.get("completion_tokens"),
         meta=meta,
     )
+    indexer.index_message(conn, settings, message)
     yield {
         "type": "done",
         "message_id": int(message["id"]),
