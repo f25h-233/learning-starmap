@@ -71,7 +71,7 @@ state2 = client.get("/api/embed/reindex").json()
 harness.check("状态 = error", state2.get("status") == "error", str(state2))
 harness.check("错误信息提到 Ollama", "Ollama" in str(state2.get("error")), str(state2.get("error")))
 
-print("⑤ 按学科重建：第二学科不进来")
+print("⑤ 按学科重建：第二学科不进来、预置向量不被误删")
 fake2 = harness.FakeOllama()
 settings2 = harness.temp_settings(
     embed={"enabled": True, "base_url": fake2.base_url, "model": "qwen3-embedding:0.6b", "timeout": 10}
@@ -81,14 +81,19 @@ conn = db.connect(settings2.db_path)
 math2 = store.get_subject(conn, "math")
 python2 = store.get_subject(conn, "python")
 mid2, pid2 = int(math2["id"]), int(python2["id"])
-store.insert_card(conn, {"subject_id": mid2, "card_type": "move", "title": "数学卡", "status": "active"})
-store.insert_card(conn, {"subject_id": pid2, "card_type": "move", "title": "Python 卡", "status": "active"})
+m_card2 = store.insert_card(conn, {"subject_id": mid2, "card_type": "move", "title": "数学卡", "status": "active"})
+p_card2 = store.insert_card(conn, {"subject_id": pid2, "card_type": "move", "title": "Python 卡", "status": "active"})
 conn.commit()
 embed.reset_health_cache()
+vec2 = embed.embed_texts(settings2, ["极限"])[0]
+embed.store_vector(conn, settings2, f"card:{p_card2}", vec2)  # 预置 Python 向量：全库 prune 不能误删
 client2.post("/api/embed/reindex", params={"subject_id": mid2})
+state5 = client2.get("/api/embed/reindex").json()
 space = db.one(conn, "SELECT table_name FROM embedding_space WHERE model = ?", ("qwen3-embedding:0.6b",))
 keys = {r["item_key"] for r in db.rows(conn, f'SELECT item_key FROM "{space["table_name"]}"')} if space else set()
-harness.check("只索引数学", len([k for k in keys if k.startswith("card:")]) == 1, str(keys))
+harness.check("只索引数学（done = 1）", state5.get("done") == 1, str(state5))
+harness.check("数学卡已索引", f"card:{m_card2}" in keys, str(keys))
+harness.check("Python 预置向量仍在", f"card:{p_card2}" in keys, str(keys))
 conn.close()
 fake2.stop()
 

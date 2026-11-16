@@ -39,6 +39,8 @@ def reconcile_stale(conn) -> dict | None:
 
     不做这一步，in-flight 守卫会让后续 POST 永远返回 started=False，
     只能手工清 app_config.embed_reindex（第一轮终审风险的落点）。
+
+    仅在 GC16 单进程前提下成立；多 worker 会误杀别的进程正在跑的任务。
     """
     state = get_progress(conn)
     if state.get("status") not in ("queued", "running"):
@@ -57,7 +59,7 @@ def reconcile_stale(conn) -> dict | None:
 
 
 def _live_keys(conn) -> set[str]:
-    """当前还应该存在的向量键。口径与 _items 一致：active 卡 / active 节点 / 非空消息。"""
+    """当前还应该存在的向量键。略宽于 _items：active 但无文本的实体也会保留，避免误删。"""
     keys = {f"card:{row['id']}" for row in store.rows(conn, "SELECT id FROM card WHERE status = 'active'")}
     keys |= {f"node:{row['id']}" for row in store.rows(conn, "SELECT id FROM node WHERE status = 'active'")}
     keys |= {
@@ -76,26 +78,33 @@ def prune_stale(conn, settings: Settings) -> int:
 
     换模型留下的旧空间不在这里处理：GC14 要求换模型重建全部向量，
     旧表只是历史包袱，删它需要用户明确动作。
+
+    清理是尽力而为：查询/删除/commit 任何一步失败都只放弃本次清理
+    （rollback 兜底后返回 0），绝不让索引结果背锅。
     """
-    if not db.vec_available():
-        return 0
-    row = conn.execute(
-        "SELECT table_name FROM embedding_space WHERE model = ? ORDER BY id DESC LIMIT 1",
-        (embed.model_name(settings),),
-    ).fetchone()
-    if row is None:
-        return 0
-    table = str(row["table_name"])
     try:
+        if not db.vec_available():
+            return 0
+        row = conn.execute(
+            "SELECT table_name FROM embedding_space WHERE model = ? ORDER BY id DESC LIMIT 1",
+            (embed.model_name(settings),),
+        ).fetchone()
+        if row is None:
+            return 0
+        table = str(row["table_name"])
         keys = [str(r["item_key"]) for r in conn.execute(f'SELECT item_key FROM "{table}"')]
+        live = _live_keys(conn)
+        stale = [key for key in keys if key not in live]
+        for key in stale:
+            conn.execute(f'DELETE FROM "{table}" WHERE item_key = ?', (key,))
+        conn.commit()
+        return len(stale)
     except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
         return 0
-    live = _live_keys(conn)
-    stale = [key for key in keys if key not in live]
-    for key in stale:
-        conn.execute(f'DELETE FROM "{table}" WHERE item_key = ?', (key,))
-    conn.commit()
-    return len(stale)
 
 
 def _items(conn, subject_id: int | None) -> list[tuple[str, str]]:
@@ -232,7 +241,10 @@ def reindex_all(
         set_progress(conn, payload)
         return payload
 
-    pruned = prune_stale(conn, settings)
+    try:
+        pruned = prune_stale(conn, settings)
+    except Exception:  # 清理失败不能毁掉索引结果
+        pruned = 0
     payload = {
         "status": "done",
         "done": done,

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -82,22 +83,73 @@ m_card = store.insert_card(conn, {"subject_id": mid4, "card_type": "move", "titl
 p_card = store.insert_card(conn, {"subject_id": pid4, "card_type": "move", "title": "Python卡", "status": "active"})
 conn.commit()
 embed.reset_health_cache()
-indexer.reindex_all(conn, settings4, mid4)
+vec4 = embed.embed_texts(settings4, ["极限"])[0]
+embed.store_vector(conn, settings4, f"card:{p_card}", vec4)  # 预置 Python 向量：全库 prune 不能误删
+payload4 = indexer.reindex_all(conn, settings4, mid4)
 space = db.one(conn, "SELECT table_name FROM embedding_space WHERE model = ?", ("qwen3-embedding:0.6b",))
 keys = {r["item_key"] for r in db.rows(conn, f'SELECT item_key FROM "{space["table_name"]}"')} if space else set()
 harness.check("数学卡被索引", f"card:{m_card}" in keys, str(keys))
-harness.check("Python 卡没被索引", f"card:{p_card}" not in keys, str(keys))
+harness.check("重建只索引数学（done = 1）", payload4.get("done") == 1, str(payload4))
+harness.check("Python 预置向量仍在（prune 不误删）", f"card:{p_card}" in keys, str(keys))
+harness.check("prune 没删任何键", payload4.get("pruned") == 0, str(payload4))
 fake3.stop()
 
 print("⑤ 前端轮询有上限")
 js = (Path(__file__).resolve().parent.parent / "static" / "app.js").read_text(encoding="utf-8")
-harness.check("有 10 分钟硬上限", "ticks > 400" in js)
-harness.check("连续失败会退出", "misses >= 5" in js)
+cap_block = re.search(r"ticks > 400\)[^{}]*\{[^{}]*clearInterval\(timer\)", js)
+miss_block = re.search(r"misses >= 5\)[^{}]*\{[^{}]*clearInterval\(timer\)", js)
+started_branch = re.search(r"started\.started\s*===\s*false", js)
+harness.check("10 分钟上限分支体含 clearInterval", cap_block is not None)
+harness.check("连续失败分支体含 clearInterval", miss_block is not None)
+harness.check("有 started:false 分支", started_branch is not None)
 
 print("⑥ 离线时材料页的重建按钮 disabled")
 settings5 = harness.temp_settings(embed={"enabled": False})
 client5 = harness.client(settings5)
 html = client5.get("/materials", params={"subject": "math"}).text
 harness.check("按钮 disabled", "重建嵌入索引</button>" in html and "disabled" in html, html[:300])
+
+print("⑦ prune 失败不能毁掉索引结果")
+fake4 = harness.FakeOllama()
+settings6 = harness.temp_settings(
+    embed={"enabled": True, "base_url": fake4.base_url, "model": "qwen3-embedding:0.6b", "timeout": 10}
+)
+harness.client(settings6)
+conn = db.connect(settings6.db_path)
+math6 = store.get_subject(conn, "math")
+mid6 = int(math6["id"])
+store.insert_card(conn, {"subject_id": mid6, "card_type": "move", "title": "极限卡", "status": "active"})
+conn.commit()
+embed.reset_health_cache()
+
+
+def _explode_prune(conn, settings):
+    raise RuntimeError("prune 故意炸")
+
+
+original_prune = indexer.prune_stale
+indexer.prune_stale = _explode_prune
+try:
+    payload6 = indexer.reindex_all(conn, settings6, mid6)
+finally:
+    indexer.prune_stale = original_prune
+harness.check("prune 异常时仍 done", payload6.get("status") == "done", str(payload6))
+harness.check("pruned = 0", payload6.get("pruned") == 0, str(payload6))
+harness.check("done > 0", int(payload6.get("done") or 0) > 0, str(payload6))
+
+
+def _explode_model(settings):
+    raise RuntimeError("model 名故意炸")
+
+
+original_model_name = embed.model_name
+embed.model_name = _explode_model
+try:
+    boom_pruned = indexer.prune_stale(conn, settings6)
+finally:
+    embed.model_name = original_model_name
+harness.check("prune 内部失败返回 0", boom_pruned == 0, str(boom_pruned))
+conn.close()
+fake4.stop()
 
 raise SystemExit(harness.finish("T7 索引健壮性"))
