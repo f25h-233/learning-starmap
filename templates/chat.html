@@ -21,6 +21,10 @@
     </ul>
     <div class="sidebar-foot">
       <div class="stat">{{ stats.leaves }} 个知识点 · {{ stats.cards }} 张卡 · {{ stats.drafts }} 张待确认</div>
+      <div class="stat observe">
+        确认率 {{ observation.confirm_pct }}（{{ observation.cards_active }}/{{ observation.cards_total }}）
+        · 回看 {{ observation.revisits }} 次 · 十秒找回 {{ observation.ten_sec_recalls }} 次
+      </div>
       <label class="tier-picker" title="低：只记被推翻/真卡住的；中：加上能迁移的；高：学新东西时多记一些">
         抽卡密度
         <select onchange="setTier(this.value)">

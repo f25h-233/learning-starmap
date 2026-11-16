@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from . import config, db, embed, store
 from .services import cards as cards_svc
+from .services import observe as observe_svc
 from .services import chat as chat_svc
 from .services import materials as materials_svc
 from .services import search as search_svc
@@ -170,6 +171,7 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
             "embed_status": embed.status(settings),
             "card_tier": cards_svc.get_tier(conn),
             "asset_v": ASSET_VERSION,
+            "observation": observe_svc.summary(conn, int(subject["id"])),
         }
         ctx.update(extra)
         return ctx
@@ -187,6 +189,7 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
         request: Request,
         subject: str | None = None,
         session_id: int | None = None,
+        msg: int | None = None,
         conn=Depends(get_conn),
     ):
         subj = current_subject(conn, subject)
@@ -200,6 +203,24 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
         if session is None:
             raise HTTPException(404, "会话不存在")
         messages = _enrich(store.list_messages(conn, session_id))
+        focus_message_id = None
+        if msg is not None:
+            anchor = store.one(
+                conn,
+                "SELECT id FROM message WHERE id = ? AND session_id = ?",
+                (msg, session_id),
+            )
+            if anchor is not None:
+                focus_message_id = int(anchor["id"])
+        if request.query_params.get("from") == "search":
+            observe_svc.record(
+                conn,
+                "search_open",
+                subject_id=int(subj["id"]),
+                session_id=session_id,
+                message_id=focus_message_id,
+                query=request.query_params.get("q") or None,
+            )
         session_drafts = store.session_cards(conn, session_id, statuses=("draft",))
         session_active = store.session_cards(conn, session_id, statuses=("active",))
         return TEMPLATES.TemplateResponse(
@@ -213,6 +234,7 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
                 sessions=sessions,
                 session=session,
                 messages=messages,
+                focus_message_id=focus_message_id,
                 drafts=session_drafts,
                 session_cards=session_active,
             ),
@@ -221,6 +243,7 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
     @app.get("/tree", response_class=HTMLResponse)
     def tree_page(request: Request, subject: str | None = None, conn=Depends(get_conn)):
         subj = current_subject(conn, subject)
+        observe_svc.record(conn, "tree_view", subject_id=int(subj["id"]))
         tree = store.node_tree(conn, int(subj["id"]))
         counts = store.node_card_counts(conn, int(subj["id"]))
         # 「未归类」只在真有卡掉进去时才显示，空的时候别占地方
@@ -245,6 +268,17 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
         node = store.node_by_id(conn, node_id)
         if node is None:
             raise HTTPException(404, "节点不存在")
+        observe_svc.record(
+            conn, "node_view", subject_id=int(node["subject_id"]), node_id=node_id
+        )
+        if request.query_params.get("from") == "search":
+            observe_svc.record(
+                conn,
+                "search_open",
+                subject_id=int(node["subject_id"]),
+                node_id=node_id,
+                query=request.query_params.get("q") or None,
+            )
         subj = store.get_subject(conn, int(node["subject_id"]))
         return TEMPLATES.TemplateResponse(
             request,
@@ -272,6 +306,7 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
         conn=Depends(get_conn),
     ):
         subj = current_subject(conn, subject)
+        observe_svc.record(conn, "cards_view", subject_id=int(subj["id"]))
         statuses = ("active",) if status == "active" else ("draft",) if status == "draft" else ("active", "draft")
         if q:
             cards = search_svc.search_cards(
@@ -299,6 +334,17 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
         if card is None:
             raise HTTPException(404, "卡片不存在")
         subj = store.get_subject(conn, int(card["subject_id"])) if card.get("subject_id") else current_subject(conn, None)
+        observe_svc.record(
+            conn, "card_view", subject_id=int(subj["id"]), card_id=card_id
+        )
+        if request.query_params.get("from") == "search":
+            observe_svc.record(
+                conn,
+                "search_open",
+                subject_id=int(subj["id"]),
+                card_id=card_id,
+                query=request.query_params.get("q") or None,
+            )
         session = store.get_session(conn, int(card["session_id"])) if card.get("session_id") else None
         return TEMPLATES.TemplateResponse(
             request,
@@ -332,7 +378,13 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
     @app.get("/search", response_class=HTMLResponse)
     def search_page(request: Request, q: str = "", subject: str | None = None, conn=Depends(get_conn)):
         subj = current_subject(conn, subject)
-        result = search_svc.search_all(conn, settings, q, subject_id=int(subj["id"])) if q else {"cards": [], "nodes": []}
+        if q.strip():
+            observe_svc.record(conn, "search", subject_id=int(subj["id"]), query=q.strip())
+        result = (
+            search_svc.search_all(conn, settings, q, subject_id=int(subj["id"]))
+            if q
+            else {"cards": [], "nodes": [], "messages": []}
+        )
         return TEMPLATES.TemplateResponse(
             request,
             "search.html",

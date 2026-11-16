@@ -19,7 +19,7 @@
     {% if result.nodes %}
       <ul class="plain-list">
         {% for n in result.nodes %}
-        <li><a href="/node/{{ n.id }}">{{ n.title }}</a> <small class="muted">{{ n.slug }}</small></li>
+        <li><a href="/node/{{ n.id }}?from=search&q={{ q | urlencode }}">{{ n.title }}</a> <small class="muted">{{ n.slug }}</small></li>
         {% endfor %}
       </ul>
     {% else %}<p class="muted small">没有命中。</p>{% endif %}
@@ -29,7 +29,7 @@
       {% for c in result.cards %}
       <article class="card-item">
         <div class="card-item-head">
-          <a href="/card/{{ c.id }}">{{ c.title }}</a>
+          <a href="/card/{{ c.id }}?from=search&q={{ q | urlencode }}">{{ c.title }}</a>
           <span class="chip">{{ '招式卡' if c.card_type == 'move' else '理解卡' }}</span>
         </div>
         {% if c.trigger_text %}<div class="field"><b>触发</b>{{ c.trigger_text }}</div>{% endif %}
