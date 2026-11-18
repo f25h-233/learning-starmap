@@ -48,6 +48,10 @@ awake = store.insert_card(conn, {"subject_id": mid, "session_id": sid, "card_typ
 conn.execute("UPDATE card SET created_at = ? WHERE id IN (?, ?)", (db.utcnow_offset(-24 * 60), dorm, awake))
 conn.commit()
 observe.record(conn, "card_view", subject_id=mid, card_id=awake)
+# 负例：新建的卡不该出现在休眠页。没有它，dormant 分支失效退回平铺 active 时
+# 「睡了很久」照样在页面上，休眠页的 HTTP 路径等于没被验证。
+recent = store.insert_card(conn, {"subject_id": mid, "session_id": sid, "card_type": "move", "title": "新近的卡"})
+conn.commit()
 sleeping = cards.dormant_cards(conn, mid)
 ids = [c["id"] for c in sleeping]
 harness.check("休眠列表含睡了很久的", dorm in ids, str(ids))
@@ -55,7 +59,8 @@ harness.check("休眠列表不含刚看过的", awake not in ids, str(ids))
 harness.check("休眠列表不含新建的卡", live not in ids, str(ids))
 dorm_html = client.get(f"/cards?subject=math&view=dormant").text
 harness.check("休眠页 200 且列出它", "睡了很久" in dorm_html, dorm_html[:200])
-harness.check("休眠页说明口径", "天" in dorm_html)
+harness.check("休眠页不含新建的卡（dormant 分支真的生效）", "新近的卡" not in dorm_html, dorm_html[:300])
+harness.check("休眠页说明口径", "睡着的卡" in dorm_html, dorm_html[:300])
 
 print("③ 归档可达：status=deprecated 列出归档卡，能复活")
 client.post(f"/api/cards/{dorm}/archive")
@@ -78,10 +83,20 @@ harness.client(settings2)   # 先建库：create_app 跑迁移 + 种学科
 conn2 = db.connect(settings2.db_path)
 mid2 = int(store.get_subject(conn2, "math")["id"])
 fresh_id = store.insert_card(conn2, {"subject_id": mid2, "card_type": "move", "title": "启动前一刻"})
+# 守卫样本：库里必须真有一张超期 draft，否则「启动后没有超期 draft」恒为真，
+# 把 boot 段的 expire_drafts 整行删掉测试也照样绿。
+old_id = store.insert_card(
+    conn2, {"subject_id": mid2, "card_type": "move", "title": "启动前就该归档", "status": "draft"}
+)
+conn2.execute(
+    "UPDATE card SET created_at = ? WHERE id = ?", (db.utcnow_offset(-24 * 20), old_id)
+)
 conn2.commit()
+harness.check("启动前有一张超期 draft", store.get_card(conn2, old_id)["status"] == "draft")
 conn2.close()
 harness.client(settings2)   # 再 create_app 一次：boot 段会 expire_drafts
 conn3 = db.connect(settings2.db_path)
+harness.check("超期 draft 被启动清理归档", store.get_card(conn3, old_id)["status"] == "deprecated", str(store.get_card(conn3, old_id)["status"]))
 harness.check("新卡没被启动清理误伤", store.get_card(conn3, fresh_id)["status"] == "active")
 harness.check("启动后库里没有超期 draft", db.scalar(
     conn3,

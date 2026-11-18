@@ -466,6 +466,8 @@ def expire_drafts(conn, settings: Settings, *, days: int = DRAFT_EXPIRE_DAYS) ->
 
     归档（deprecated）而不是删除：还能搜到、还能放回。
     幂等：第二次跑返回 0。启动时调用一次，不做定时任务（GC19：不排程）。
+    启动时调用（create_app 的 boot 段）。测试里若要造「老 draft」验别的行为，
+    必须显式回拨 created_at，或临时调小 days——否则会被启动清理静默归档。
     """
     cutoff = db.utcnow_offset(-24 * int(days))
     ids = [
