@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 
 from . import config, db, embed, store
 from .services import cards as cards_svc
+from .services import digest as digest_svc
 from .services import indexer as indexer_svc
 from .services import observe as observe_svc
 from .services import chat as chat_svc
@@ -154,6 +155,10 @@ class TierIn(BaseModel):
     tier: str
 
 
+class ModeIn(BaseModel):
+    mode: str
+
+
 class TreeIn(BaseModel):
     subject_id: int
     material_ids: list[int] = Field(default_factory=list)
@@ -284,6 +289,7 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
                 drafts=session_drafts,
                 session_cards=session_active,
                 just_accepted=just_accepted,
+                digest_preview=digest_svc.preview(conn, session_id),
             ),
         )
 
@@ -391,6 +397,34 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
                 # 再传 view= 会 TypeError；改传布尔 dormant，模板同名判断。
                 dormant=dormant,
                 days=sleep_days,
+                mode=digest_svc.get_mode(conn),
+            ),
+        )
+
+    @app.get("/session/{session_id}/digest", response_class=HTMLResponse)
+    def session_digest_page(request: Request, session_id: int, conn=Depends(get_conn)):
+        session = store.get_session(conn, session_id)
+        if session is None:
+            raise HTTPException(404, "会话不存在")
+        subject_id = session.get("subject_id")
+        subj = store.get_subject(conn, int(subject_id)) if subject_id else current_subject(conn, None)
+        observe_svc.record(
+            conn, "digest_view", subject_id=int(subj["id"]), session_id=session_id
+        )
+        if store.one(conn, "SELECT id FROM session_digest WHERE session_id = ?", (session_id,)) is None:
+            digest_svc.generate(conn, settings, session_id)
+        return TEMPLATES.TemplateResponse(
+            request,
+            "session_digest.html",
+            page_ctx(
+                request,
+                conn,
+                "chat",
+                subj,
+                session=session,
+                digest=digest_svc.get(conn, session_id),
+                items=digest_svc.items_with_cards(conn, session_id),
+                mode=digest_svc.get_mode(conn),
             ),
         )
 
@@ -525,6 +559,21 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
         except Exception as exc:
             raise HTTPException(502, f"抽卡失败：{exc}") from exc
 
+    @app.post("/api/sessions/{session_id}/digest")
+    def api_build_digest(session_id: int, conn=Depends(get_conn)):
+        try:
+            result = digest_svc.generate(conn, settings, session_id)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(502, f"收据生成失败：{exc}") from exc
+        total = sum(len(item["card_ids"]) for item in result["items"])
+        return {"ok": True, **result, "cards": total}
+
+    @app.get("/api/sessions/{session_id}/digest")
+    def api_get_digest(session_id: int, conn=Depends(get_conn)):
+        return {"ok": True, "digest": digest_svc.get(conn, session_id)}
+
     @app.post("/api/cards/{card_id}/confirm")
     def api_confirm_card(card_id: int, conn=Depends(get_conn)):
         card = cards_svc.confirm_card(conn, settings, card_id)
@@ -635,6 +684,17 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
     def api_set_tier(payload: TierIn, conn=Depends(get_conn)):
         try:
             return {"tier": cards_svc.set_tier(conn, payload.tier)}
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/api/config/card_mode")
+    def api_get_mode(conn=Depends(get_conn)):
+        return {"mode": digest_svc.get_mode(conn)}
+
+    @app.post("/api/config/card_mode")
+    def api_set_mode(payload: ModeIn, conn=Depends(get_conn)):
+        try:
+            return {"mode": digest_svc.set_mode(conn, payload.mode)}
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
 

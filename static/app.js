@@ -586,6 +586,41 @@ async function setTier(tier) {
   }
 }
 
+async function buildDigest(sessionId) {
+  setHint('正在把本场收成几条线索…');
+  try {
+    const data = await postJSON('/api/sessions/' + sessionId + '/digest', {});
+    const box = document.getElementById('session-digest');
+    if (box && data.items) {
+      box.innerHTML = '';
+      data.items.slice(0, 4).forEach((item) => {
+        const line = document.createElement('div');
+        line.className = 'digest-line';
+        const name = document.createElement('span');
+        name.className = 'digest-name';
+        name.textContent = item.name;
+        const take = document.createElement('span');
+        take.className = 'digest-takeaway';
+        take.textContent = item.takeaway || '';
+        line.append(name, take);
+        box.appendChild(line);
+      });
+    }
+    setHint(data.status === 'fallback' ? '收好了（按知识点分组）' : '收好了');
+  } catch (err) {
+    setHint('收据失败：' + err.message, true);
+  }
+}
+
+async function setCardMode(mode) {
+  try {
+    await postJSON('/api/config/card_mode', { mode });
+    window.location.reload();
+  } catch (err) {
+    alert('切换失败：' + err.message);
+  }
+}
+
 // ── 会话 / 卡片动作 ─────────────────────────────────────
 async function newSession(subjectId, subjectSlug) {
   try {

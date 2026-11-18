@@ -27,6 +27,12 @@
     <a class="btn ghost" href="/cards?subject={{ subject.slug }}&view=dormant">看看睡着的（{{ days }} 天没碰）</a>
   </form>
 
+  <div class="muted small">
+    收据模式：
+    <label><input type="radio" name="card_mode" value="new" {{ 'checked' if mode == 'new' else '' }} onchange="setCardMode('new')"> 新学（基础卡也留）</label>
+    <label><input type="radio" name="card_mode" value="review" {{ 'checked' if mode == 'review' else '' }} onchange="setCardMode('review')"> 复习（只留真栽过的）</label>
+  </div>
+
   {% if cards %}
     {% for c in cards %}
     <article class="card-item">

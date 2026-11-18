@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}本场收据 · {{ session.title or '会话' }}{% endblock %}
+
+{% block body %}
+<section class="panel">
+  <div class="panel-head">
+    <h2>本场收据</h2>
+    <a class="btn btn-small ghost" href="/chat?subject={{ subject.slug }}&session_id={{ session.id }}">回到聊天</a>
+  </div>
+  <p class="muted small">
+    {{ session.title or '未命名会话' }} · 建此收据 {{ (digest.created_at or '')[:16] | replace('T', ' ') }}
+    {% if digest.status == 'fallback' %}· <b>这次是按知识点分组兜底</b>（模型没给出可用结果）{% endif %}
+    · 模式：{{ '新学' if mode == 'new' else '复习' }}
+  </p>
+
+  {% if items %}
+    {% for item in items %}
+    <article class="digest-item {{ 'main' if item.kind == 'main' else 'basic' }}">
+      <h3>{{ item.name }}
+        <span class="chip {{ 'ghost' if item.kind == 'basic' else '' }}">{{ '难点' if item.kind == 'main' else '基础' }}</span>
+      </h3>
+      {% if item.takeaway %}<p class="digest-takeaway">{{ item.takeaway }}</p>{% endif %}
+      <ul class="plain-list">
+        {% for c in item.cards %}
+        <li><a href="/card/{{ c.id }}" title="{{ c.title }}">{{ c.handle }}</a></li>
+        {% endfor %}
+      </ul>
+    </article>
+    {% endfor %}
+  {% else %}
+    <p class="muted">本场还没有卡。聊一轮再回来。</p>
+  {% endif %}
+</section>
+{% endblock %}

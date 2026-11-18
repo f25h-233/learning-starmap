@@ -131,6 +131,7 @@
     <h3 class="drafts-head">
       本场 <span class="chip ghost">收据</span>
       <button class="linklike" onclick="buildDigest({{ session.id }})">收个尾</button>
+      {% if digest_preview %}<a class="linklike" href="/session/{{ session.id }}/digest">展开</a>{% endif %}
       <button class="icon-btn mobile-drawer-close" id="draft-drawer-close" aria-label="关闭本场线索">×</button>
     </h3>
     <div id="session-digest" class="session-digest">

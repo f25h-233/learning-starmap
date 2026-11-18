@@ -89,6 +89,9 @@ def summary(conn, subject_id: int | None = None) -> dict:
     search_opens = int(
         scalar(conn, "SELECT COUNT(*) FROM ui_event WHERE kind = 'search_open'" + clause, params, 0)
     )
+    digest_views = int(
+        scalar(conn, "SELECT COUNT(*) FROM ui_event WHERE kind = 'digest_view'" + clause, params, 0)
+    )
     subject_where = " AND o.subject_id = ?" if subject_id is not None else ""
     ten_sec = int(
         scalar(
@@ -118,5 +121,6 @@ def summary(conn, subject_id: int | None = None) -> dict:
         "revisits": revisits,
         "searches": searches,
         "search_opens": search_opens,
+        "digest_views": digest_views,
         "ten_sec_recalls": ten_sec,
     }
