@@ -197,6 +197,7 @@
 <script>
   window.STARMAP_SESSION_ID = {{ session.id }};
   window.STARMAP_DRAFT_COUNT = {{ drafts | length }};
+  window.STARMAP_NEW_COUNT = {{ just_accepted | length }};
   window.STARMAP_FOCUS_MSG = {{ focus_message_id | tojson }};
   bindComposer({{ session.id }});
   setupSessionDrawer();

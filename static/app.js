@@ -348,10 +348,11 @@ function bindComposer(sessionId) {
         const res = await fetch('/api/sessions/' + sessionId2 + '/cards');
         if (!res.ok) continue;
         const data = await res.json();
-        const drafts = data.drafts || [];
-        if (drafts.length > baseline) {
-          renderDrafts(drafts);
-          setHint('');
+        // 新卡默认自动收下（M1.5-1）：落在 new（= 24h 内自动收下的 active 卡），
+        // 不再落在 drafts。看 drafts 会让这个轮询永远等不到东西。
+        const fresh = data.new || [];
+        if (fresh.length > baseline) {
+          window.location.reload();
           return;
         }
       } catch (err) { /* 继续等 */ }
@@ -369,7 +370,7 @@ function bindComposer(sessionId) {
     sendBtn.disabled = true;
     let ui = null;
     const localFiles = files.slice();
-    const baseline = window.STARMAP_DRAFT_COUNT || 0;
+    const baseline = window.STARMAP_NEW_COUNT || 0;
 
     try {
       const imagePaths = [];
@@ -1063,9 +1064,13 @@ function setupMarker(sessionId) {
         images,
       });
       const cards = result.cards || [];
-      const data = await (await fetch('/api/sessions/' + sessionId + '/cards')).json();
-      renderDrafts(data.drafts || []);
-      setHint(cards.length ? '划的部分已变成 ' + cards.length + ' 张卡' : '这段没抽出卡（可能和已有重复）');
+      // 划重点抽出的卡同样自动收下（落进 new 而非 drafts）：
+      // 再按 data.drafts 重渲染只会把面板清空，改成刷新页面让「刚收下」区出现。
+      if (cards.length) {
+        window.location.reload();
+        return;
+      }
+      setHint('这段没抽出卡（可能和已有重复）');
       exit();
     } catch (err) {
       setHint('提交失败：' + err.message, true);

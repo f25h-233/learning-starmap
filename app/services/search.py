@@ -190,10 +190,28 @@ def search_messages(
     return _load_messages(conn, ids, query, subject_id=subject_id, limit=limit)
 
 
-def search_all(conn, settings: Settings, query: str, *, subject_id: int | None = None, limit: int = 10) -> dict:
+DEFAULT_SEARCH_STATUSES: tuple[str, ...] = ("active", "deprecated")
+
+
+def search_all(
+    conn,
+    settings: Settings,
+    query: str,
+    *,
+    subject_id: int | None = None,
+    limit: int = 10,
+    statuses: Sequence[str] = DEFAULT_SEARCH_STATUSES,
+) -> dict:
+    """三路检索。默认把 deprecated 也带上：归档是「藏起来」不是「删掉」。
+
+    归档卡的向量在 archive_card 时删了，但 FTS 索引还在（卡本身没删），
+    所以关键词路仍能命中——这正是「可搜索、可复活」的实现方式。
+    """
     return {
         "query": query,
-        "cards": search_cards(conn, settings, query, subject_id=subject_id, limit=limit),
+        "cards": search_cards(
+            conn, settings, query, subject_id=subject_id, limit=limit, statuses=statuses
+        ),
         "nodes": search_nodes(conn, settings, query, subject_id=subject_id, limit=limit),
         "messages": search_messages(conn, settings, query, subject_id=subject_id, limit=limit),
     }

@@ -526,7 +526,11 @@ def undo_accept(conn, settings: Settings, card_id: int) -> dict | None:
     if card.get("accepted_by") == "auto" and not _TS_RE.match(str(card.get("accepted_at") or "")):
         return None
     if not can_undo(card):
-        return {"error": "expired"} if card.get("status") == "active" else {"error": "not_undoable"}
+        if card.get("status") != "active":
+            return {"error": "not_undoable"}
+        if card.get("accepted_by") != "auto":
+            return {"error": "not_auto"}
+        return {"error": "expired"}
     store.update_card(conn, card_id, {"status": "draft", "accepted_by": None, "accepted_at": None})
     embed.remove_item(conn, settings, f"card:{card_id}")
     return store.get_card(conn, card_id)

@@ -16,6 +16,7 @@ client = harness.client(settings)
 
 from app import db, store
 from app.services import cards
+from app.services import search as search_svc
 
 conn = db.connect(settings.db_path)
 math = store.get_subject(conn, "math")
@@ -107,13 +108,22 @@ print("⑦ 批量撤销：端点幂等、只撤 24h 内的")
 s2 = store.create_session(conn, mid, title="批量撤销")
 for i in range(2):
     store.insert_card(conn, {"subject_id": mid, "session_id": s2, "card_type": "move", "title": f"批量{i}"})
+# 超窗样本：只撤 24h 内的，这张 30 小时前的必须留下
+stale_id = store.insert_card(
+    conn, {"subject_id": mid, "session_id": s2, "card_type": "move", "title": "批量超窗"}
+)
+conn.execute("UPDATE card SET accepted_at = ? WHERE id = ?", (db.utcnow_offset(-30), stale_id))
 conn.commit()
 resp = client.post(f"/api/cards/undo-accepted?session_id={s2}")
 harness.check("批量撤销 HTTP 200", resp.status_code == 200, resp.text[:300])
-harness.check("撤回了 2 张", resp.json().get("undone") == 2, str(resp.json()))
+harness.check("只撤回 24h 内的 2 张", resp.json().get("undone") == 2, str(resp.json()))
 harness.check(
-    "本场无 active",
-    db.scalar(conn, "SELECT COUNT(*) FROM card WHERE session_id=? AND status='active'", (s2,), 0) == 0,
+    "两张新的回到 draft",
+    db.scalar(conn, "SELECT COUNT(*) FROM card WHERE session_id=? AND status='draft'", (s2,), 0) == 2,
+)
+harness.check(
+    "30h 的那张仍是 active", store.get_card(conn, stale_id)["status"] == "active",
+    str(store.get_card(conn, stale_id)["status"]),
 )
 resp2 = client.post(f"/api/cards/undo-accepted?session_id={s2}")
 harness.check("再撤一次是 0（幂等）", resp2.json().get("undone") == 0, str(resp2.json()))
@@ -148,6 +158,87 @@ harness.check("详情页有归档按钮", "archiveCard(" in card_html, card_html
 harness.check("详情页不再有「丢弃」", ">丢弃<" not in card_html, card_html[:200])
 cards_html = client.get("/cards?subject=math").text
 harness.check("卡库有归档按钮", "archiveCard(" in cards_html, cards_html[:200])
+
+print("⑪ 归档卡仍可搜索（Archive 而非 Delete 的字面承诺）")
+# ⑥ 里 cid_user 被复活成 active 了，这里重新归档一张，才有无争议的 deprecated 样本
+client.post(f"/api/cards/{cid_user}/archive")
+# search_all 不传 statuses → 默认必须带上 deprecated，否则「归档可搜索」是假话
+found = search_svc.search_all(conn, settings, "用户确认卡", subject_id=mid)
+found_ids = [c["id"] for c in found["cards"]]
+harness.check("search_all 能搜到归档卡", cid_user in found_ids, str(found_ids))
+harness.check(
+    "搜到的那张 status = deprecated",
+    any(c["id"] == cid_user and c["status"] == "deprecated" for c in found["cards"]),
+    str([(c["id"], c["status"]) for c in found["cards"]]),
+)
+resp = client.get("/search", params={"subject": "math", "q": "用户确认卡"})
+harness.check("搜索页给归档卡打「已归档」标记", "已归档" in resp.text, resp.text[:400])
+
+print("⑫ 前端轮询看 new 而不是 drafts（答完自动冒卡）")
+js = (Path(__file__).resolve().parent.parent / "static" / "app.js").read_text(encoding="utf-8")
+poll_body = js.split("async function pollDrafts", 1)[1].split("\n  }", 1)[0]
+harness.check("pollDrafts 读 data.new", "data.new" in poll_body, poll_body[:400])
+harness.check("pollDrafts 不再读 data.drafts", "data.drafts" not in poll_body, poll_body[:400])
+chat_tpl = (Path(__file__).resolve().parent.parent / "templates" / "chat.html").read_text(encoding="utf-8")
+harness.check("页面注入 STARMAP_NEW_COUNT", "STARMAP_NEW_COUNT" in chat_tpl, chat_tpl[:300])
+# 划重点（capture）走的是同一个坑：抽出来的卡也在 new 里，按 drafts 重渲染会清空面板
+harness.check(
+    "capture 成功后不再按 data.drafts 重渲染",
+    "renderDrafts(data.drafts" not in js,
+    "app.js 里仍有 renderDrafts(data.drafts…)",
+)
+
+print("⑬ 撤销错误二分：user 收下的卡不该报「超过 24 小时」")
+cid_user2 = store.insert_card(
+    conn, {"subject_id": mid, "card_type": "move", "title": "用户卡二号", "status": "draft"}
+)
+conn.commit()
+cards.confirm_card(conn, settings, cid_user2)
+err = cards.undo_accept(conn, settings, cid_user2)
+harness.check(
+    "user 收下 → error = not_auto",
+    isinstance(err, dict) and err.get("error") == "not_auto",
+    str(err),
+)
+resp = client.post(f"/api/cards/{cid_user2}/undo")
+harness.check("端点 400 且不报超窗文案", resp.status_code == 400 and "超过 24 小时" not in resp.text, resp.text[:300])
+
+print("⑭ 归档 / 撤销必须删向量（GC14 守卫）")
+fake = harness.FakeOllama()
+esettings = harness.temp_settings(
+    embed={"enabled": True, "base_url": fake.base_url, "model": "qwen3-embedding:0.6b", "timeout": 10}
+)
+harness.client(esettings)  # 建库 + 种学科
+from app import embed  # noqa: PLC0415  —— 放在这里以便上面的 settings 先就位
+
+econn = db.connect(esettings.db_path)
+emid = int(store.get_subject(econn, "math")["id"])
+embed.reset_health_cache()
+arch_id = store.insert_card(econn, {"subject_id": emid, "card_type": "move", "title": "极限归档卡"})
+undo_id = store.insert_card(econn, {"subject_id": emid, "card_type": "move", "title": "极限撤销卡"})
+econn.commit()
+# 归档样本走 confirm_card（用户收下 → 有向量）；撤销样本必须保持 auto 才能撤，
+# 所以直接手动建索引（等价于 extract_from_turn 的自动收下 + 建索引）。
+cards.confirm_card(econn, esettings, arch_id)
+embed.index_item(econn, esettings, f"card:{undo_id}", "极限撤销卡", timeout=10)
+keys_before = {key for key, _ in embed.search(econn, esettings, "极限", k=50)}
+harness.check(
+    "两张卡都进了向量索引",
+    f"card:{arch_id}" in keys_before and f"card:{undo_id}" in keys_before,
+    str(sorted(keys_before)),
+)
+cards.archive_card(econn, esettings, arch_id)
+keys_after_archive = {key for key, _ in embed.search(econn, esettings, "极限", k=50)}
+harness.check("归档后向量已删", f"card:{arch_id}" not in keys_after_archive, str(sorted(keys_after_archive)))
+cards.undo_accept(econn, esettings, undo_id)
+keys_after_undo = {key for key, _ in embed.search(econn, esettings, "极限", k=50)}
+harness.check("撤销后向量已删", f"card:{undo_id}" not in keys_after_undo, str(sorted(keys_after_undo)))
+harness.check(
+    "remove_item 对不存在的向量也返回 True",
+    embed.remove_item(econn, esettings, "card:999999") is True,
+)
+econn.close()
+fake.stop()
 
 conn.close()
 raise SystemExit(harness.finish("M1.5-T2 自动收下 + 撤销"))
