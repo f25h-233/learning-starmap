@@ -17,6 +17,8 @@ EVENT_KINDS = (
     "card_view",     # 点开某张卡
     "search",        # 发起一次搜索（query 原样）
     "search_open",   # 从搜索结果点开了某一项
+    "digest_view",   # 点开本场收据全量页（M1.5-6 收据展开率）
+    "theme_view",    # 点开一个星座（M1.5-3）
 )
 REVISIT_KINDS = ("tree_view", "cards_view", "search_open")
 
