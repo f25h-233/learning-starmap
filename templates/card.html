@@ -41,8 +41,16 @@
 
     {% if card.status == 'draft' %}
     <div class="draft-actions">
-      <button class="btn primary" onclick="confirmCard({{ card.id }})">记下这张卡</button>
-      <button class="btn ghost" onclick="discardCard({{ card.id }})">丢弃</button>
+      <button class="btn primary" onclick="confirmCard({{ card.id }})">收下这张卡</button>
+      <button class="btn ghost" onclick="archiveCard({{ card.id }})">归档</button>
+    </div>
+    {% elif card.status == 'deprecated' %}
+    <div class="draft-actions">
+      <button class="btn" onclick="restoreCard({{ card.id }})">放回卡库</button>
+    </div>
+    {% else %}
+    <div class="draft-actions">
+      <button class="btn ghost" onclick="archiveCard({{ card.id }})">归档</button>
     </div>
     {% endif %}
   </section>

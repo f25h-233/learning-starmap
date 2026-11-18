@@ -264,6 +264,7 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
             )
         session_drafts = store.session_cards(conn, session_id, statuses=("draft",))
         session_active = store.session_cards(conn, session_id, statuses=("active",))
+        just_accepted = cards_svc.session_new_cards(conn, session_id)
         return TEMPLATES.TemplateResponse(
             request,
             "chat.html",
@@ -278,6 +279,7 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
                 focus_message_id=focus_message_id,
                 drafts=session_drafts,
                 session_cards=session_active,
+                just_accepted=just_accepted,
             ),
         )
 
@@ -490,6 +492,7 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
         return {
             "drafts": store.session_cards(conn, session_id, statuses=("draft",)),
             "active": store.session_cards(conn, session_id, statuses=("active",)),
+            "new": cards_svc.session_new_cards(conn, session_id),
         }
 
     @app.post("/api/sessions/{session_id}/extract")
@@ -505,6 +508,56 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
         if card is None:
             raise HTTPException(404, "卡片不存在")
         return {"ok": True, "card": card}
+
+    @app.post("/api/cards/{card_id}/undo")
+    def api_undo_card(card_id: int, conn=Depends(get_conn)):
+        result = cards_svc.undo_accept(conn, settings, card_id)
+        if result is None:
+            raise HTTPException(404, "卡片不存在或时间戳无法解析")
+        if result.get("error") == "expired":
+            raise HTTPException(400, "超过 24 小时，不能再撤回")
+        if result.get("error"):
+            raise HTTPException(400, "这张卡不在撤回窗口里")
+        return {"ok": True, "card": result}
+
+    @app.post("/api/cards/{card_id}/archive")
+    def api_archive_card(card_id: int, conn=Depends(get_conn)):
+        card = cards_svc.archive_card(conn, settings, card_id)
+        if card is None:
+            raise HTTPException(404, "卡片不存在")
+        return {"ok": True, "card": card}
+
+    @app.post("/api/cards/{card_id}/restore")
+    def api_restore_card(card_id: int, conn=Depends(get_conn)):
+        card = cards_svc.restore_card(conn, settings, card_id)
+        if card is None:
+            raise HTTPException(404, "卡片不存在")
+        return {"ok": True, "card": card}
+
+    @app.post("/api/cards/undo-accepted")
+    def api_undo_accepted(
+        subject_id: int | None = None,
+        session_id: int | None = None,
+        conn=Depends(get_conn),
+    ):
+        sql = (
+            "SELECT id FROM card WHERE status = 'active' AND accepted_by = 'auto' "
+            "AND accepted_at IS NOT NULL AND accepted_at > ?"
+        )
+        params: list[Any] = [db.utcnow_offset(-cards_svc.ACCEPT_WINDOW_HOURS)]
+        if subject_id is not None:
+            sql += " AND subject_id = ?"
+            params.append(subject_id)
+        if session_id is not None:
+            sql += " AND session_id = ?"
+            params.append(session_id)
+        ids = [int(row["id"]) for row in store.rows(conn, sql, params)]
+        undone = 0
+        for card_id in ids:
+            result = cards_svc.undo_accept(conn, settings, card_id)
+            if result is not None and not result.get("error"):
+                undone += 1
+        return {"ok": True, "undone": undone}
 
     @app.post("/api/capture")
     def api_capture(payload: CaptureIn, conn=Depends(get_conn)):
@@ -587,7 +640,8 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
         session_id: int | None = None,
         conn=Depends(get_conn),
     ):
-        sql = "UPDATE card SET status = 'deleted', updated_at = ? WHERE status = 'draft'"
+        """批量「丢弃」= 归档：可搜索、可复活，不是物理删除。"""
+        sql = "UPDATE card SET status = 'deprecated', updated_at = ? WHERE status = 'draft'"
         params: list[Any] = [db.utcnow()]
         if subject_id is not None:
             sql += " AND subject_id = ?"
@@ -601,7 +655,8 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
 
     @app.post("/api/cards/{card_id}/discard")
     def api_discard_card(card_id: int, conn=Depends(get_conn)):
-        card = cards_svc.confirm_card(conn, settings, card_id, status="deleted")
+        """旧名保留：语义已改为「归档」（Archive 而非 Delete）。"""
+        card = cards_svc.archive_card(conn, settings, card_id)
         if card is None:
             raise HTTPException(404, "卡片不存在")
         return {"ok": True}

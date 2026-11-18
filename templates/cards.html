@@ -31,12 +31,13 @@
         {% for t in c.tags %}<span class="chip ghost">{{ t }}</span>{% endfor %}
       </div>
       <div class="draft-essence">{{ c.trigger_text or c.intuition or c.boundary or c.action or '' }}</div>
-      {% if c.status == 'draft' %}
       <div class="draft-actions">
-        <button class="btn btn-small primary" onclick="confirmCard({{ c.id }})">记下</button>
-        <button class="btn btn-small ghost" onclick="discardCard({{ c.id }})">丢弃</button>
+        {% if c.status == 'draft' %}
+        <button class="btn btn-small primary" onclick="confirmCard({{ c.id }})">收下</button>
+        {% endif %}
+        <a class="btn btn-small ghost" href="/card/{{ c.id }}">全文</a>
+        <button class="btn btn-small ghost" onclick="archiveCard({{ c.id }})">归档</button>
       </div>
-      {% endif %}
     </article>
     {% endfor %}
   {% else %}

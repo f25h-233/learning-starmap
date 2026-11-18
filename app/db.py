@@ -10,7 +10,7 @@ ORM 到头来还是得写裸 SQL。所以统一走 sqlite3 + 薄封装，少一�
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -22,6 +22,15 @@ _vec_available: bool | None = None
 def utcnow() -> str:
     """统一时间格式：2026-11-15T03:40:04Z（UTC，可字典序排序）。"""
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def utcnow_offset(hours: int) -> str:
+    """与 utcnow 同格式的相对时间：撤销窗口、过期判断用它，避免回读时区。
+
+    参数是「小时」而不是秒：本项目的两个时间窗口都是小时级（24h 撤销、14 天过期=336h），
+    秒级精度对它们没有意义，而 int 参数不会出现 0.5 小时的歧义。
+    """
+    return (datetime.now(timezone.utc) + timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def load_vec_extension(conn: sqlite3.Connection) -> bool:

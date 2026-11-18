@@ -486,7 +486,7 @@ function draftCard(card) {
   actions.className = 'draft-actions';
   const keep = document.createElement('button');
   keep.className = 'btn btn-small primary';
-  keep.textContent = '记下';
+  keep.textContent = '收下';
   keep.addEventListener('click', () => confirmCard(card.id));
   const look = document.createElement('a');
   look.className = 'btn btn-small ghost';
@@ -494,9 +494,9 @@ function draftCard(card) {
   look.textContent = '全文';
   const drop = document.createElement('button');
   drop.className = 'draft-x';
-  drop.title = '丢弃';
+  drop.title = '归档';
   drop.textContent = '×';
-  drop.addEventListener('click', () => discardCard(card.id));
+  drop.addEventListener('click', () => archiveCard(card.id));
   actions.append(keep, look, drop);
   wrap.append(title, essence, actions);
   return wrap;
@@ -510,8 +510,8 @@ function renderDrafts(drafts) {
   const foldSummary = document.getElementById('draft-fold-summary');
   if (foldSummary) {
     foldSummary.textContent = drafts.length
-      ? `点开看这 ${drafts.length} 条`
-      : '本场暂无新线索';
+      ? `存疑 ${drafts.length} 张`
+      : '本场暂无存疑卡';
   }
   const mobileCounter = document.getElementById('mobile-draft-count');
   if (mobileCounter) {
@@ -521,7 +521,7 @@ function renderDrafts(drafts) {
   if (!drafts.length) {
     const p = document.createElement('p');
     p.className = 'muted small';
-    p.textContent = '本场还没有长出线索。';
+    p.textContent = '没有存疑卡。';
     panel.appendChild(p);
     return;
   }
@@ -529,23 +529,51 @@ function renderDrafts(drafts) {
   renderMath(panel);
 }
 
-async function confirmAllDrafts(sessionId) {
-  if (!window.confirm('把本场所有线索都收下？')) return;
+async function undoAccept(cardId) {
   try {
-    await fetch('/api/cards/confirm-drafts?session_id=' + sessionId, { method: 'POST' });
+    await postJSON('/api/cards/' + cardId + '/undo', {});
     window.location.reload();
   } catch (err) {
-    alert('操作失败：' + err.message);
+    alert('撤回失败：' + err.message);
   }
 }
 
-async function discardAllDrafts(sessionId) {
-  if (!window.confirm('把本场所有线索都丢弃？')) return;
+async function undoAllAccepts(sessionId) {
+  if (!window.confirm('把本场 24 小时内自动收下的卡都撤回？')) return;
+  try {
+    await fetch('/api/cards/undo-accepted?session_id=' + sessionId, { method: 'POST' });
+    window.location.reload();
+  } catch (err) {
+    alert('撤回失败：' + err.message);
+  }
+}
+
+async function archiveCard(cardId) {
+  if (!window.confirm('归档这张卡？归档后仍可搜索、可放回。')) return;
+  try {
+    await postJSON('/api/cards/' + cardId + '/archive', {});
+    window.location.reload();
+  } catch (err) {
+    alert('归档失败：' + err.message);
+  }
+}
+
+async function restoreCard(cardId) {
+  try {
+    await postJSON('/api/cards/' + cardId + '/restore', {});
+    window.location.reload();
+  } catch (err) {
+    alert('放回失败：' + err.message);
+  }
+}
+
+async function archiveDrafts(sessionId) {
+  if (!window.confirm('把本场存疑卡都归档？归档后仍可搜索、可放回。')) return;
   try {
     await fetch('/api/cards/discard-drafts?session_id=' + sessionId, { method: 'POST' });
     window.location.reload();
   } catch (err) {
-    alert('操作失败：' + err.message);
+    alert('归档失败：' + err.message);
   }
 }
 
@@ -576,15 +604,7 @@ async function confirmCard(cardId) {
   }
 }
 
-async function discardCard(cardId) {
-  if (!window.confirm('丢弃这张卡？')) return;
-  try {
-    await postJSON('/api/cards/' + cardId + '/discard', {});
-    window.location.reload();
-  } catch (err) {
-    alert('丢弃失败：' + err.message);
-  }
-}
+/* discardCard 已改名为 archiveCard（语义从「删除」变成「归档」）。 */
 
 // ── 树 ─────────────────────────────────────────────────
 async function buildTree(subjectId, materialIds, replace, pages) {

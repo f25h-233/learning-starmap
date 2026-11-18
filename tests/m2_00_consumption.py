@@ -106,7 +106,7 @@ print("④ 页面：本场折叠、短句柄、去确认率")
 html = client.get(f"/chat?subject=math&session_id={s1}").text
 harness.check("页面有短句柄", "辅助函数先验端点" in html)
 harness.check("页面有「本场」折叠", "draft-fold" in html)
-harness.check("页面有「全部收下」", "confirmAllDrafts" in html)
+harness.check("页面有「收个尾」", "buildDigest(" in html)
 harness.check("侧栏不再显示确认率", "确认率" not in html)
 harness.check("draft 不再用 warn 警示色", "chip warn" not in html)
 cards_html = client.get("/cards?subject=math&status=draft").text

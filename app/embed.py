@@ -186,6 +186,29 @@ def index_item(conn, settings, key: str, text: str, *, timeout: float | None = N
     return store_vector(conn, settings, key, vectors[0])
 
 
+def remove_item(conn, settings, key: str) -> bool:
+    """删掉一个向量。表不存在 / 向量不存在都算成功——调用方只关心「它以后不该被检到」。"""
+    if not db.vec_available():
+        return True
+    try:
+        model = model_name(settings)
+        row = conn.execute(
+            "SELECT table_name FROM embedding_space WHERE model = ? ORDER BY id DESC LIMIT 1",
+            (model,),
+        ).fetchone()
+        if row is None:
+            return True
+        conn.execute(f'DELETE FROM "{row["table_name"]}" WHERE item_key = ?', (key,))
+        conn.commit()
+        return True
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        return False
+
+
 def search(conn, settings, query: str, k: int = 20) -> list[tuple[str, float]]:
     """返回 [(item_key, distance)]，距离越小越像。没有嵌入就返回空。"""
     if not db.vec_available():

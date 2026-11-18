@@ -12,9 +12,11 @@
 
 from __future__ import annotations
 
+import re
+from datetime import datetime, timezone
 from typing import Any, Iterable
 
-from .. import embed, prompts, store
+from .. import db, embed, prompts, store
 from ..config import Settings
 from ..llm import complete_json
 from ..textutil import clean_text, parse_tags
@@ -388,7 +390,9 @@ def extract_from_turn(
         card.update(
             {
                 "subject_id": subject_id,
-                "status": "draft",
+                "status": "active",
+                "accepted_by": "auto",
+                "accepted_at": db.utcnow(),
                 "session_id": session_id,
                 "message_id": anchor_id,
                 "problem_id": problem_id,
@@ -415,6 +419,8 @@ def extract_from_turn(
             source="ai",
         )
         conn.commit()
+        # 自动收下的卡要能马上被检索：嵌入不可用/超时只会在 30 秒内降级，不影响落库
+        embed.index_item(conn, settings, f"card:{card_id}", card_embedding_text(card), timeout=5.0)
         node = store.node_by_id(conn, primary_node)
         created.append(
             {
@@ -449,12 +455,104 @@ def _resolve_node(conn, subject_id: int, slug: str | None, inbox_id: int) -> int
     return inbox_id
 
 
+ACCEPT_WINDOW_HOURS = 24
+
+_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+
+
+def can_undo(card: dict | None, *, now: str | None = None) -> bool:
+    """这张卡还能不能撤回。只认「自动收下 + 24 小时内 + 仍是 active」。
+
+    时间字符串格式不对（缺 Z、被手工改坏）一律判为不可撤——宁可少一个按钮，
+    也不能让页面在格式化时间时 500。
+    """
+    if not card or card.get("status") != "active" or card.get("accepted_by") != "auto":
+        return False
+    stamp = str(card.get("accepted_at") or "")
+    if not _TS_RE.match(stamp):
+        return False
+    now_ts = now or db.utcnow()
+    try:
+        accepted = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        current = datetime.strptime(now_ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return False
+    return (current - accepted).total_seconds() <= ACCEPT_WINDOW_HOURS * 3600
+
+
+def undo_accept(conn, settings: Settings, card_id: int) -> dict | None:
+    """撤回一次自动收下：回到 draft，并从向量索引里删掉。
+
+    返回三种情况：
+      * None        —— 卡不存在，或者时间戳坏了（端点都转 404）
+      * {"error": "expired"} —— 超窗（端点转 400）
+      * 卡本身       —— 成功
+    """
+    card = store.get_card(conn, card_id)
+    if card is None:
+        return None
+    if card.get("accepted_by") == "auto" and not _TS_RE.match(str(card.get("accepted_at") or "")):
+        return None
+    if not can_undo(card):
+        return {"error": "expired"} if card.get("status") == "active" else {"error": "not_undoable"}
+    store.update_card(conn, card_id, {"status": "draft", "accepted_by": None, "accepted_at": None})
+    embed.remove_item(conn, settings, f"card:{card_id}")
+    return store.get_card(conn, card_id)
+
+
+def archive_card(conn, settings: Settings, card_id: int) -> dict | None:
+    """归档（Archive 而非 Delete）：从卡库消失，但仍可搜索、可复活。"""
+    card = store.get_card(conn, card_id)
+    if card is None:
+        return None
+    store.set_card_status(conn, card_id, "deprecated")
+    embed.remove_item(conn, settings, f"card:{card_id}")
+    return store.get_card(conn, card_id)
+
+
+def restore_card(conn, settings: Settings, card_id: int) -> dict | None:
+    """把归档/草稿的卡放回卡库。复活视为「用户亲手收下」，不再给撤销窗口。"""
+    card = store.get_card(conn, card_id)
+    if card is None:
+        return None
+    store.update_card(
+        conn,
+        card_id,
+        {"status": "active", "accepted_by": "user", "accepted_at": db.utcnow()},
+    )
+    card = store.get_card(conn, card_id)
+    embed.index_item(conn, settings, f"card:{card_id}", card_embedding_text(card))
+    return card
+
+
+def session_new_cards(conn, session_id: int, *, within_hours: int = ACCEPT_WINDOW_HOURS) -> list[dict]:
+    """本场「刚收下、还能撤」的卡。抽屉用来给撤回入口，不是全量列表。"""
+    cutoff = db.utcnow_offset(-within_hours)
+    found = store.rows(
+        conn,
+        "SELECT * FROM card WHERE session_id = ? AND status = 'active' "
+        "AND accepted_by = 'auto' AND accepted_at IS NOT NULL AND accepted_at > ? "
+        "ORDER BY accepted_at DESC",
+        (session_id, cutoff),
+    )
+    for card in found:
+        card["tags"] = parse_tags(card.get("tags"))
+    return found
+
+
 def confirm_card(conn, settings: Settings, card_id: int, *, status: str = "active") -> dict | None:
     """一键确认记卡。转正后才会出现在树上、才参与检索。"""
     card = store.get_card(conn, card_id)
     if card is None:
         return None
-    store.set_card_status(conn, card_id, status)
+    if status == "active":
+        store.update_card(
+            conn,
+            card_id,
+            {"status": "active", "accepted_by": "user", "accepted_at": db.utcnow()},
+        )
+    else:
+        store.set_card_status(conn, card_id, status)
     card = store.get_card(conn, card_id)
     if card and status == "active":
         embed.index_item(conn, settings, f"card:{card_id}", card_embedding_text(card))

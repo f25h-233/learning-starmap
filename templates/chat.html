@@ -129,13 +129,46 @@
 
   <aside class="rightbar">
     <h3 class="drafts-head">
-      本场线索 <span id="draft-count">{{ drafts | length }}</span>
-      <button class="linklike" onclick="confirmAllDrafts({{ session.id }})">全部收下</button>
-      <button class="linklike" onclick="discardAllDrafts({{ session.id }})">全部丢弃</button>
+      本场 <span class="chip ghost">收据</span>
+      <button class="linklike" onclick="buildDigest({{ session.id }})">收个尾</button>
       <button class="icon-btn mobile-drawer-close" id="draft-drawer-close" aria-label="关闭本场线索">×</button>
     </h3>
-    <details class="draft-fold" id="draft-fold" {{ 'open' if not drafts else '' }}>
-      <summary id="draft-fold-summary">{{ '本场暂无新线索' if not drafts else '点开看这 ' ~ (drafts | length) ~ ' 条' }}</summary>
+    <div id="session-digest" class="session-digest">
+      {% if digest_preview %}
+        {% for item in digest_preview %}
+        <div class="digest-line">
+          <span class="digest-name">{{ item.name }}</span>
+          <span class="digest-takeaway">{{ item.takeaway }}</span>
+        </div>
+        {% endfor %}
+      {% else %}
+        <p class="muted small">还没有收据。点「收个尾」把本场压成 3–5 条线索。</p>
+      {% endif %}
+    </div>
+
+    {% if just_accepted %}
+    <h3 class="drafts-head">
+      刚收下 <span id="just-accepted-count">{{ just_accepted | length }}</span>
+      <button class="linklike" onclick="undoAllAccepts({{ session.id }})">全部撤回</button>
+    </h3>
+    <div id="just-accepted">
+      {% for c in just_accepted %}
+      <div class="draft-card" data-id="{{ c.id }}">
+        <div class="draft-title" title="{{ c.title }}">{{ c.short_title or c.title }}</div>
+        <div class="draft-actions">
+          <a class="btn btn-small ghost" href="/card/{{ c.id }}">全文</a>
+          <button class="btn btn-small ghost" onclick="undoAccept({{ c.id }})">撤回</button>
+          <button class="draft-x" title="归档" onclick="archiveCard({{ c.id }})">×</button>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div id="just-accepted" hidden></div>
+    {% endif %}
+
+    <details class="draft-fold" id="draft-fold" {{ 'open' if drafts else '' }}>
+      <summary id="draft-fold-summary">{{ '本场暂无存疑卡' if not drafts else '存疑 ' ~ (drafts | length) ~ ' 张' }}</summary>
       <div id="drafts-panel">
         {% if drafts %}
           {% for c in drafts %}
@@ -143,27 +176,17 @@
             <div class="draft-title" title="{{ c.title }}">{{ c.short_title or c.title }}</div>
             <div class="draft-essence">{{ c.trigger_text or c.intuition or c.boundary or '' }}</div>
             <div class="draft-actions">
-              <button class="btn btn-small primary" onclick="confirmCard({{ c.id }})">记下</button>
+              <button class="btn btn-small primary" onclick="confirmCard({{ c.id }})">收下</button>
               <a class="btn btn-small ghost" href="/card/{{ c.id }}">全文</a>
-              <button class="draft-x" title="丢弃" onclick="discardCard({{ c.id }})">×</button>
+              <button class="draft-x" title="归档" onclick="archiveCard({{ c.id }})">×</button>
             </div>
           </div>
           {% endfor %}
         {% else %}
-          <p class="muted small" id="no-drafts">本场还没有长出线索。聊完一轮如果出现了「卡住又通了」的瞬间，这里会长出东西。</p>
+          <p class="muted small" id="no-drafts">没有存疑卡。新长出来的线索会自动收下，24 小时内都能撤。</p>
         {% endif %}
       </div>
     </details>
-
-    {% if session_cards %}
-      <h3>这个会话的卡</h3>
-      {% for c in session_cards %}
-      <a class="mini-card" href="/card/{{ c.id }}">
-        <span title="{{ c.title }}">{{ c.short_title or c.title }}</span>
-        <small>{{ '招式' if c.card_type == 'move' else '理解' }}</small>
-      </a>
-      {% endfor %}
-    {% endif %}
   </aside>
 
   <div class="drawer-backdrop" id="session-drawer-backdrop"></div>

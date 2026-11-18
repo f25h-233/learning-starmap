@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from typing import Any, Iterable, Sequence
 
-from .db import insert, one, rows, scalar, utcnow
+from .db import insert, one, rows, scalar, utcnow, utcnow_offset
 from .textutil import like_pattern, make_slug, norm_alias, parse_tags
 
 # ══════════════════════════════════════════════════════════════════
@@ -454,14 +454,22 @@ CARD_COLUMNS = (
     "signal",
     "value_score",
     "value_reason",
+    "accepted_by",
+    "accepted_at",
 )
 
 
 def insert_card(conn, values: dict) -> int:
     payload: dict[str, Any] = {k: values.get(k) for k in CARD_COLUMNS if k in values}
     payload["tags"] = json.dumps(parse_tags(values.get("tags")), ensure_ascii=False)
-    payload.setdefault("status", "draft")
     payload.setdefault("source_kind", "borrowed")
+    # M1.5-1：新卡默认自动收下。draft 只有在调用方**显式**要求时才出现
+    # （存疑卡、或者 store 层被测试直接写入时）。
+    explicit = values.get("status")
+    payload["status"] = explicit or "active"
+    if payload["status"] == "active":
+        payload.setdefault("accepted_by", "auto")
+        payload.setdefault("accepted_at", utcnow())
     now = utcnow()
     payload["created_at"] = now
     payload["updated_at"] = now
@@ -550,16 +558,16 @@ def existing_card_titles(conn, subject_id: int, limit: int = 40) -> list[str]:
     ]
 
 
-def list_cards(
-    conn,
+def _card_where(
     *,
     subject_id: int | None = None,
-    statuses: Sequence[str] = ("active",),
+    statuses: Sequence[str] | None = ("active",),
     node_id: int | None = None,
-    limit: int = 200,
-) -> list[dict]:
-    clauses = []
+    dormant_days: int | None = None,
+) -> tuple[str, list[Any]]:
+    clauses: list[str] = []
     params: list[Any] = []
+    # statuses=None 表示「不限状态」；空元组保持旧行为（不加状态条件）
     if statuses:
         clauses.append("c.status IN (" + ",".join("?" for _ in statuses) + ")")
         params.extend(statuses)
@@ -569,7 +577,33 @@ def list_cards(
     if node_id is not None:
         clauses.append("c.id IN (SELECT card_id FROM card_node WHERE node_id = ?)")
         params.append(node_id)
+    if dormant_days is not None:
+        # 休眠：active 但最近 N 天没有任何「被用上」的痕迹。
+        # 「用上」= 打开过这张卡（card_view），或者有带评分的证据。
+        # 只数 card_view 不数 cards_view：翻阅整个卡库不等于用了某一张。
+        cutoff = utcnow_offset(-24 * int(dormant_days))
+        clauses.append(
+            "c.status = 'active' AND c.created_at <= ? "
+            "AND c.id NOT IN (SELECT card_id FROM ui_event WHERE kind = 'card_view' AND created_at > ? AND card_id IS NOT NULL) "
+            "AND c.id NOT IN (SELECT card_id FROM evidence WHERE grade IS NOT NULL AND created_at > ? AND card_id IS NOT NULL)"
+        )
+        params.extend([cutoff, cutoff, cutoff])
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    return where, params
+
+
+def list_cards(
+    conn,
+    *,
+    subject_id: int | None = None,
+    statuses: Sequence[str] | None = ("active",),
+    node_id: int | None = None,
+    limit: int = 200,
+    dormant_days: int | None = None,
+) -> list[dict]:
+    where, params = _card_where(
+        subject_id=subject_id, statuses=statuses, node_id=node_id, dormant_days=dormant_days
+    )
     params.append(limit)
     result = rows(conn, f"SELECT c.* FROM card c{where} ORDER BY c.created_at DESC LIMIT ?", params)
     for card in result:
