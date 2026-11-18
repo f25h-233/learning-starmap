@@ -8,6 +8,8 @@
 
 用法：
     .venv\\Scripts\\python.exe scripts/import_toc.py --file data/imports/gaoshu-shang-toc.md --subject math
+    .venv\\Scripts\\python.exe scripts/import_toc.py --file data/imports/python-toc.md --subject python `
+        --title "Python语言程序设计基础（第3版）· 目录"
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ for stream in (sys.stdout, sys.stderr):
 from app import db, store  # noqa: E402
 from app.config import load_settings  # noqa: E402
 from app.services import materials as materials_svc  # noqa: E402
-from app.textutil import norm_alias  # noqa: E402
+from app.textutil import norm_alias, slugify_ascii  # noqa: E402
 
 
 def parse(path: Path) -> list[dict]:
@@ -56,6 +58,16 @@ def parse(path: Path) -> list[dict]:
     return roots
 
 
+def _appendix_slug(title: str) -> str:
+    """附录A/B/C 各自一个 slug。
+
+    第一版把所有附录都写成同一个 `appendix`，于是第二份起会被 node_by_slug
+    判成「已存在」而被静默跳过——高数只有一个附录，Python 教材有三个才暴露。
+    """
+    segment = slugify_ascii(title.replace("附录", "appendix-", 1))
+    return segment or "appendix"
+
+
 def aliases_for(title: str) -> list[str]:
     """中文序号 + 全角/半角等写法都收进来，方便以后按名字找回同一个节点。"""
     out = [title]
@@ -75,6 +87,16 @@ def aliases_for(title: str) -> list[str]:
     return [a for a in dict.fromkeys(out) if a.strip()]
 
 
+def title_from_file(path: Path) -> str:
+    """没有 --title 时，用文件首行注释当标题（`# 高等数学（上册）第八版 · 目录`）。"""
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("# "):
+            return line[2:].strip()
+        if line.strip() and not line.startswith("#"):
+            break
+    return f"{path.stem} · 目录"
+
+
 def walk(
     conn,
     subject_id: int,
@@ -90,7 +112,7 @@ def walk(
         children: list[dict] = node["children"]
 
         if depth == 0:
-            slug = "appendix" if title.startswith("附录") else f"ch{index:02d}"
+            slug = _appendix_slug(title) if title.startswith("附录") else f"ch{index:02d}"
         elif depth == 1:
             slug = f"{parent_slug}.s{index:02d}"
         else:
@@ -136,6 +158,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--file", default="data/imports/gaoshu-shang-toc.md")
     ap.add_argument("--subject", default="math")
+    ap.add_argument("--title", default=None, help="材料标题；不给就用文件名")
     ap.add_argument("--config", default=None)
     args = ap.parse_args()
 
@@ -165,7 +188,7 @@ def main() -> int:
             path.name,
             path.read_bytes(),
             kind="textbook",
-            title="高等数学（上册）第八版 · 目录（扫描件 OCR）",
+            title=args.title or title_from_file(path),
         )
         print(f"材料 #{material['id']} {material['title']}（{material['status']}，{material['text_chars']} 字）")
 

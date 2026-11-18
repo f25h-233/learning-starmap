@@ -65,8 +65,78 @@ async function prepareImage(file) {
   }
 }
 
+// ── 围栏代码块：```lang ... ``` → 真正的 <pre> ────────────────────────
+// 模型答编程题几乎必带围栏，而 msg-body 是 pre-wrap，不处理就原样吐出反引号。
+// 必须在行内标记之前抽走：否则 ```python 会被 `代码` 规则从第二个反引号吃掉，
+// 渲染成「``python」加一个行内 code；代码里的 ** 和 $ 也不该被当标记/公式。
+const FENCE_RE = /```[ \t]*([A-Za-z0-9_+#.-]*)[ \t]*\r?\n([\s\S]*?)```/g;
+const OPEN_FENCE_RE = /```[ \t]*([A-Za-z0-9_+#.-]*)[ \t]*\r?\n([\s\S]*)$/;
+
+function makeCodeBlock(lang, code) {
+  const wrap = document.createElement('div');
+  wrap.className = 'code-block';
+  if (lang) {
+    const head = document.createElement('div');
+    head.className = 'code-block-lang';
+    head.textContent = lang;
+    wrap.appendChild(head);
+  }
+  const pre = document.createElement('pre');
+  const codeEl = document.createElement('code');
+  codeEl.textContent = code.replace(/\r?\n$/, '');
+  pre.appendChild(codeEl);
+  wrap.appendChild(pre);
+  return wrap;
+}
+
+function extractCodeBlocks(el) {
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const parent = node.parentElement;
+      if (!parent) return NodeFilter.FILTER_REJECT;
+      if (parent.closest('pre, code, .katex')) return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+
+  nodes.forEach((node) => {
+    const text = node.nodeValue || '';
+    if (text.indexOf('```') === -1) return;
+    FENCE_RE.lastIndex = 0;
+    const frag = document.createDocumentFragment();
+    let last = 0;
+    let match;
+    while ((match = FENCE_RE.exec(text)) !== null) {
+      // 围栏两侧的换行在 pre-wrap 下会渲染成整行空白；块间距交给 .code-block 的 margin。
+      // 前后都要剥：只剥一边时，块后仍会多出约 65px 的空档（实测）。
+      const before = text.slice(last, match.index).replace(/^[\r\n]+|[\r\n]+$/g, '');
+      if (before) frag.appendChild(document.createTextNode(before));
+      frag.appendChild(makeCodeBlock(match[1], match[2]));
+      last = match.index + match[0].length;
+    }
+    if (!last) {
+      // 没有闭合围栏（流式中途、或模型漏了收尾）：剩下那半截别把反引号原样吐出来，
+      // 当成一个还没写完的代码块渲染，下一帧收尾了会再走一遍完整解析。
+      const open = OPEN_FENCE_RE.exec(text);
+      if (!open) return;
+      const frag = document.createDocumentFragment();
+      const before = text.slice(0, open.index).replace(/^[\r\n]+|[\r\n]+$/g, '');
+      if (before) frag.appendChild(document.createTextNode(before));
+      frag.appendChild(makeCodeBlock(open[1], open[2]));
+      node.parentNode.replaceChild(frag, node);
+      return;
+    }
+    const after = text.slice(last).replace(/^[\r\n]+/, '');
+    if (after) frag.appendChild(document.createTextNode(after));
+    node.parentNode.replaceChild(frag, node);
+  });
+}
+
 // ── 行内标记：**加粗** / `代码`。纯 DOM 构造，不碰 innerHTML ──────────
 function applyInlineMarkdown(el) {
+  extractCodeBlocks(el);
   const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
       const parent = node.parentElement;

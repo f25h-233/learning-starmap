@@ -125,6 +125,22 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
   padding: 10px 14px;
 }
 .msg-meta { font-size: 11px; color: var(--muted); }
+
+/* 围栏代码块：msg-body 是 pre-wrap，块内必须换回 pre，否则每行都带着「一、」式的自然段间距 */
+.code-block {
+  margin: 10px 0; border: 1px solid var(--line); border-radius: 8px;
+  background: #f7f9fa; overflow: hidden;
+}
+.code-block-lang {
+  padding: 4px 10px; border-bottom: 1px solid var(--line);
+  font-size: 11px; color: var(--muted); font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  background: #eef2f4; user-select: none;
+}
+.code-block pre {
+  margin: 0; padding: 10px 12px; overflow-x: auto;
+  white-space: pre; word-break: normal; line-height: 1.6; font-size: 13px;
+}
+.code-block code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; }
 .pending { color: var(--muted); font-size: 13px; animation: pending-pulse 1.4s ease-in-out infinite; }
 @keyframes pending-pulse { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
 
