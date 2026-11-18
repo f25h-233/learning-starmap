@@ -71,9 +71,9 @@ harness.check(
     str(observe.summary(conn, mid)),
 )
 
-print("② 侧栏三个数可见")
+print("② 侧栏只保留使用信号")
 chat_html = client.get("/chat?subject=math").text
-harness.check("侧栏显示确认率 50%", "确认率 50%" in chat_html, chat_html[:200])
+harness.check("侧栏不再显示确认率", "确认率" not in chat_html, chat_html[:200])
 harness.check("侧栏显示回看次数", "回看" in chat_html)
 harness.check("侧栏显示十秒找回", "十秒找回" in chat_html)
 

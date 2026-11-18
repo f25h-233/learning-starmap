@@ -61,10 +61,10 @@
 
   <aside class="panel narrow">
     {% if drafts %}
-    <h3>待确认（{{ drafts | length }}）</h3>
+    <h3>新卡（{{ drafts | length }}）</h3>
     {% for c in drafts %}
     <div class="draft-card">
-      <div class="draft-title">{{ c.title }}</div>
+      <div class="draft-title" title="{{ c.title }}">{{ c.short_title or c.title }}</div>
       <div class="draft-actions">
         <button class="btn btn-small primary" onclick="confirmCard({{ c.id }})">记下</button>
         <a class="btn btn-small" href="/card/{{ c.id }}">看看</a>
@@ -72,7 +72,7 @@
     </div>
     {% endfor %}
     {% else %}
-    <p class="muted small">没有待确认的卡。</p>
+    <p class="muted small">没有新卡。</p>
     {% endif %}
   </aside>
 </div>

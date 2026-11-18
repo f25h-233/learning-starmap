@@ -229,6 +229,7 @@ def sanitize_card(raw: dict) -> dict | None:
         return {
             "card_type": "move",
             "title": title,
+            "short_title": clean_text(raw.get("short_title"), 12) or None,
             "trigger_text": trigger,
             "action": action,
             "product": clean_text(raw.get("product"), 800) or None,

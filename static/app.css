@@ -78,6 +78,10 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
   font-size: 10px; line-height: 16px; text-align: center;
 }
 .badge-count[hidden] { display: none; }
+.badge-count.dot {
+  min-width: 8px; width: 8px; height: 8px; padding: 0;
+  border-radius: 50%;
+}
 .mobile-nav { display: none; }
 .drawer-subject { display: none; }
 .drawer-backdrop { display: none; }
@@ -201,6 +205,13 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
 .rightbar { padding: 14px; overflow-y: auto; }
 .rightbar h3, .panel h3 { font-size: 13px; text-transform: none; letter-spacing: .04em; color: var(--muted); margin: 18px 0 8px; }
 .rightbar h3:first-child { margin-top: 0; }
+
+.draft-fold { margin: 4px 0 12px; }
+.draft-fold summary {
+  cursor: pointer; color: var(--muted); font-size: 12px;
+  padding: 6px 2px; user-select: none;
+}
+.draft-fold summary:hover { color: var(--accent); }
 
 .draft-card {
   border: 1px solid var(--line); border-left: 3px solid var(--accent);

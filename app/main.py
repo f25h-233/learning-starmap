@@ -562,6 +562,25 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
 
+    @app.post("/api/cards/confirm-drafts")
+    def api_confirm_drafts(
+        subject_id: int | None = None,
+        session_id: int | None = None,
+        conn=Depends(get_conn),
+    ):
+        sql = "SELECT id FROM card WHERE status = 'draft'"
+        params: list[Any] = []
+        if subject_id is not None:
+            sql += " AND subject_id = ?"
+            params.append(subject_id)
+        if session_id is not None:
+            sql += " AND session_id = ?"
+            params.append(session_id)
+        ids = [int(row["id"]) for row in store.rows(conn, sql, params)]
+        for card_id in ids:
+            cards_svc.confirm_card(conn, settings, card_id)
+        return {"ok": True, "confirmed": len(ids)}
+
     @app.post("/api/cards/discard-drafts")
     def api_discard_drafts(
         subject_id: int | None = None,

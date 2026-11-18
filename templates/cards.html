@@ -13,7 +13,7 @@
     <input type="search" name="q" value="{{ q }}" placeholder="搜标题 / 触发 / 动作…">
     <select name="status">
       <option value="active" {{ 'selected' if status == 'active' else '' }}>已确认</option>
-      <option value="draft" {{ 'selected' if status == 'draft' else '' }}>待确认</option>
+      <option value="draft" {{ 'selected' if status == 'draft' else '' }}>新卡</option>
       <option value="all" {{ 'selected' if status == 'all' else '' }}>全部</option>
     </select>
     <button class="btn" type="submit">搜</button>
@@ -23,10 +23,10 @@
     {% for c in cards %}
     <article class="card-item">
       <div class="card-item-head">
-        <a href="/card/{{ c.id }}">{{ c.title }}</a>
+        <a href="/card/{{ c.id }}" title="{{ c.title }}">{{ c.short_title or c.title }}</a>
         <span class="chip">{{ '招式卡' if c.card_type == 'move' else '理解卡' }}</span>
         <span class="chip">{{ {'upper': '上层', 'middle': '中层', 'lower': '下层'}.get(c.layer, '') }}</span>
-        {% if c.status == 'draft' %}<span class="chip warn">待确认</span>{% endif %}
+        {% if c.status == 'draft' %}<span class="chip ghost">新</span>{% endif %}
         {% if c.source_kind == 'self' %}<span class="chip self">自己拿下</span>{% endif %}
         {% for t in c.tags %}<span class="chip ghost">{{ t }}</span>{% endfor %}
       </div>

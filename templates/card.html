@@ -7,7 +7,7 @@
     <div class="panel-head">
       <h2>{{ card.title }}</h2>
       <span class="chip">{{ '招式卡' if card.card_type == 'move' else '理解卡' }}</span>
-      {% if card.status == 'draft' %}<span class="chip warn">待确认</span>{% endif %}
+      {% if card.status == 'draft' %}<span class="chip ghost">新</span>{% endif %}
       {% if card.source_kind == 'self' %}<span class="chip self">自己拿下</span>{% else %}<span class="chip">借外物</span>{% endif %}
     </div>
 

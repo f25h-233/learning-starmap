@@ -471,13 +471,14 @@ function bindComposer(sessionId) {
   setupMarker(sessionId);
 }
 
-// ── 待确认卡片 ──────────────────────────────────────────
+// ── 本场线索 ──────────────────────────────────────────
 function draftCard(card) {
   const wrap = document.createElement('div');
   wrap.className = 'draft-card';
   const title = document.createElement('div');
   title.className = 'draft-title';
-  title.textContent = card.title;
+  title.textContent = card.short_title || card.title;
+  title.title = card.title;
   const essence = document.createElement('div');
   essence.className = 'draft-essence';
   essence.textContent = card.trigger_text || card.intuition || card.boundary || '';
@@ -506,16 +507,21 @@ function renderDrafts(drafts) {
   if (!panel) return;
   const counter = document.getElementById('draft-count');
   if (counter) counter.textContent = String(drafts.length);
+  const foldSummary = document.getElementById('draft-fold-summary');
+  if (foldSummary) {
+    foldSummary.textContent = drafts.length
+      ? `点开看这 ${drafts.length} 条`
+      : '本场暂无新线索';
+  }
   const mobileCounter = document.getElementById('mobile-draft-count');
   if (mobileCounter) {
-    mobileCounter.textContent = String(drafts.length);
     mobileCounter.hidden = drafts.length === 0;
   }
   panel.innerHTML = '';
   if (!drafts.length) {
     const p = document.createElement('p');
     p.className = 'muted small';
-    p.textContent = '还没有待确认的卡。';
+    p.textContent = '本场还没有长出线索。';
     panel.appendChild(p);
     return;
   }
@@ -523,10 +529,20 @@ function renderDrafts(drafts) {
   renderMath(panel);
 }
 
-async function discardAllDrafts(subjectId) {
-  if (!window.confirm('把所有待确认的卡都丢弃？')) return;
+async function confirmAllDrafts(sessionId) {
+  if (!window.confirm('把本场所有线索都收下？')) return;
   try {
-    await fetch('/api/cards/discard-drafts?subject_id=' + subjectId, { method: 'POST' });
+    await fetch('/api/cards/confirm-drafts?session_id=' + sessionId, { method: 'POST' });
+    window.location.reload();
+  } catch (err) {
+    alert('操作失败：' + err.message);
+  }
+}
+
+async function discardAllDrafts(sessionId) {
+  if (!window.confirm('把本场所有线索都丢弃？')) return;
+  try {
+    await fetch('/api/cards/discard-drafts?session_id=' + sessionId, { method: 'POST' });
     window.location.reload();
   } catch (err) {
     alert('操作失败：' + err.message);

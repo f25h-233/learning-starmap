@@ -432,6 +432,7 @@ CARD_COLUMNS = (
     "subject_id",
     "card_type",
     "title",
+    "short_title",
     "trigger_text",
     "action",
     "product",
