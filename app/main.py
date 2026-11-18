@@ -179,6 +179,10 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
         for slug, name, desc in SEED_SUBJECTS:
             store.ensure_subject(boot, slug, name, desc)
         indexer_svc.reconcile_stale(boot)
+        # M1.5-5：超期草稿归档。启动时做一次，不建定时任务（GC19 不排程）。
+        expired = cards_svc.expire_drafts(boot, settings)
+        if expired:
+            print(f"[startup] 归档了 {expired} 张超期草稿", file=sys.stderr)
     finally:
         boot.close()
 
@@ -344,14 +348,29 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
     def cards_page(
         request: Request,
         subject: str | None = None,
-        status: str = "active",
+        status: str = "",
         q: str | None = None,
+        view: str = "",
+        days: int = 0,
         conn=Depends(get_conn),
     ):
         subj = current_subject(conn, subject)
         observe_svc.record(conn, "cards_view", subject_id=int(subj["id"]))
-        statuses = ("active",) if status == "active" else ("draft",) if status == "draft" else ("active", "draft")
-        if q:
+        status_map = {
+            "active": ("active",),
+            "draft": ("draft",),
+            "deprecated": ("deprecated",),
+            "all": ("active", "draft", "deprecated"),
+        }
+        # 显式给了 status → 平铺列表（老入口的语义不变）；
+        # 什么都没给 → 默认进主题视图这个分支在 Task 5 接上，现在先按 active 平铺。
+        resolved = status or "active"
+        statuses = status_map.get(resolved, ("active",))
+        dormant = view == "dormant"
+        sleep_days = days if days > 0 else cards_svc.DORMANT_DAYS
+        if dormant:
+            cards = cards_svc.dormant_cards(conn, int(subj["id"]), days=sleep_days)
+        elif q:
             cards = search_svc.search_cards(
                 conn, settings, q, subject_id=int(subj["id"]), statuses=statuses
             )
@@ -366,8 +385,12 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
                 "cards",
                 subj,
                 cards=cards,
-                status=status,
+                status=resolved,
                 q=q or "",
+                # 偏差（brief Step 5 用 view=）：page_ctx 第三个形参已叫 view（导航高亮用），
+                # 再传 view= 会 TypeError；改传布尔 dormant，模板同名判断。
+                dormant=dormant,
+                days=sleep_days,
             ),
         )
 

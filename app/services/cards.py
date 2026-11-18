@@ -457,6 +457,38 @@ def _resolve_node(conn, subject_id: int, slug: str | None, inbox_id: int) -> int
 
 ACCEPT_WINDOW_HOURS = 24
 
+DRAFT_EXPIRE_DAYS = 14
+DORMANT_DAYS = 30
+
+
+def expire_drafts(conn, settings: Settings, *, days: int = DRAFT_EXPIRE_DAYS) -> int:
+    """超期 draft 归档。卡库是字典不是待办——没有「永远亮着」的草稿。
+
+    归档（deprecated）而不是删除：还能搜到、还能放回。
+    幂等：第二次跑返回 0。启动时调用一次，不做定时任务（GC19：不排程）。
+    """
+    cutoff = db.utcnow_offset(-24 * int(days))
+    ids = [
+        int(row["id"])
+        for row in store.rows(
+            conn,
+            "SELECT id FROM card WHERE status = 'draft' AND created_at < ?",
+            (cutoff,),
+        )
+    ]
+    for card_id in ids:
+        store.set_card_status(conn, card_id, "deprecated")
+        embed.remove_item(conn, settings, f"card:{card_id}")
+    return len(ids)
+
+
+def dormant_cards(conn, subject_id: int, *, days: int = DORMANT_DAYS) -> list[dict]:
+    """休眠：active、建了超过 N 天、期间既没被打开过也没有带评分的证据。"""
+    return store.list_cards(
+        conn, subject_id=subject_id, statuses=("active",), limit=500, dormant_days=days
+    )
+
+
 _TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
 

@@ -8,15 +8,23 @@
     <div class="muted small">{{ cards | length }} 张</div>
   </div>
 
+  <div class="muted small">
+    {% if dormant %}
+    睡着的卡：建了超过 {{ days }} 天，期间没被打开过、也没有带评分的复习记录。它们还在库里，只是不占视线。
+    {% endif %}
+  </div>
+
   <form class="inline-form" method="get" action="/cards">
     <input type="hidden" name="subject" value="{{ subject.slug }}">
     <input type="search" name="q" value="{{ q }}" placeholder="搜标题 / 触发 / 动作…">
     <select name="status">
-      <option value="active" {{ 'selected' if status == 'active' else '' }}>已确认</option>
-      <option value="draft" {{ 'selected' if status == 'draft' else '' }}>新卡</option>
+      <option value="active" {{ 'selected' if status == 'active' else '' }}>在用的</option>
+      <option value="draft" {{ 'selected' if status == 'draft' else '' }}>存疑</option>
+      <option value="deprecated" {{ 'selected' if status == 'deprecated' else '' }}>已归档</option>
       <option value="all" {{ 'selected' if status == 'all' else '' }}>全部</option>
     </select>
     <button class="btn" type="submit">搜</button>
+    <a class="btn ghost" href="/cards?subject={{ subject.slug }}&view=dormant">看看睡着的（{{ days }} 天没碰）</a>
   </form>
 
   {% if cards %}
@@ -34,9 +42,13 @@
       <div class="draft-actions">
         {% if c.status == 'draft' %}
         <button class="btn btn-small primary" onclick="confirmCard({{ c.id }})">收下</button>
+        {% elif c.status == 'deprecated' %}
+        <button class="btn btn-small" onclick="restoreCard({{ c.id }})">放回卡库</button>
         {% endif %}
         <a class="btn btn-small ghost" href="/card/{{ c.id }}">全文</a>
+        {% if c.status != 'deprecated' %}
         <button class="btn btn-small ghost" onclick="archiveCard({{ c.id }})">归档</button>
+        {% endif %}
       </div>
     </article>
     {% endfor %}
