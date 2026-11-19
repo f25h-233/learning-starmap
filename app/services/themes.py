@@ -93,13 +93,17 @@ def sync_from_digest(conn, subject_id: int, items: list[dict]) -> int:
             continue
         key = norm_name(name)
         existing = None
+        archived_match = False
         for theme in store.rows(
             conn, "SELECT * FROM card_theme WHERE subject_id = ?", (subject_id,)
         ):
-            if norm_name(theme["name"]) == key:
+            if norm_name(theme["name"]) != key:
+                continue
+            if theme["status"] == "active":
                 existing = theme
                 break
-        if existing is not None and existing["status"] != "active":
+            archived_match = True
+        if existing is None and archived_match:
             continue
         if existing is None:
             with conn:

@@ -208,6 +208,97 @@ harness.check(
     str([t["name"] for t in themes.list_themes(conn, mid)]),
 )
 
+print("⑧b 归一化重名时优先复用 active 主题")
+archived_seed_card = store.insert_card(
+    conn, {"subject_id": mid, "card_type": "move", "title": "旧主题种子卡"}
+)
+conn.commit()
+harness.check(
+    "先创建旧主题",
+    themes.sync_from_digest(conn, mid, [{"name": "优先复用测试", "takeaway": "", "card_ids": [archived_seed_card]}]) == 1,
+)
+old_theme = next(t for t in themes.list_themes(conn, mid) if t["name"] == "优先复用测试")
+old_theme_archived = themes.archive(conn, old_theme["id"])
+harness.check("旧主题先归档", old_theme_archived is not None and old_theme_archived["status"] == "archived")
+
+active_seed_card = store.insert_card(
+    conn, {"subject_id": mid, "card_type": "move", "title": "活动主题种子卡"}
+)
+conn.commit()
+themes.sync_from_digest(conn, mid, [{"name": "活动主题初名", "takeaway": "", "card_ids": [active_seed_card]}])
+active_theme = next(t for t in themes.list_themes(conn, mid) if t["name"] == "活动主题初名")
+active_theme = themes.rename(conn, active_theme["id"], "优先 复用测试")
+new_card = store.insert_card(
+    conn, {"subject_id": mid, "card_type": "move", "title": "收据新卡"}
+)
+conn.commit()
+# SELECT 没有 ORDER BY，结果顺序不是契约；强制 worst-case archived-first 来覆盖早停缺陷。
+list_rows = themes.store.rows
+same_name_candidates = [
+    row
+    for row in list_rows(conn, "SELECT * FROM card_theme WHERE subject_id = ?", (mid,))
+    if themes.norm_name(row["name"]) == themes.norm_name("优先复用测试")
+]
+archived_first = sorted(same_name_candidates, key=lambda row: row["status"] != "archived")
+
+def rows_archived_first(conn_arg, sql, params=()):
+    if sql == "SELECT * FROM card_theme WHERE subject_id = ?" and tuple(params) == (mid,):
+        return archived_first
+    return list_rows(conn_arg, sql, params)
+
+with patch("app.services.themes.store.rows", side_effect=rows_archived_first):
+    linked = themes.sync_from_digest(
+        conn, mid, [{"name": "优先复用测试", "takeaway": "", "card_ids": [new_card]}]
+    )
+harness.check(
+    "测试确实以 archived 同名项先于 active 项运行",
+    len(archived_first) == 2
+    and archived_first[0]["status"] == "archived"
+    and archived_first[1]["status"] == "active",
+    str([(row["id"], row["status"]) for row in archived_first]),
+)
+harness.check("归一化重名命中后新增 1 条链接", linked == 1, str(linked))
+harness.check(
+    "链接落到 active 同名主题",
+    any(c["id"] == new_card for c in themes.theme_cards(conn, active_theme["id"])),
+    str([c["id"] for c in themes.theme_cards(conn, active_theme["id"])]),
+)
+harness.check(
+    "较早的 archived 同名主题保持 archived 且不收新卡",
+    db.one(conn, "SELECT status FROM card_theme WHERE id = ?", (old_theme["id"],))["status"] == "archived"
+    and all(c["id"] != new_card for c in themes.theme_cards(conn, old_theme["id"])),
+)
+
+print("⑧c 只有 archived 同名主题时不复活、不新建")
+archived_only_seed = store.insert_card(
+    conn, {"subject_id": mid, "card_type": "move", "title": "仅归档主题种子卡"}
+)
+conn.commit()
+themes.sync_from_digest(conn, mid, [{"name": "仅归档匹配", "takeaway": "", "card_ids": [archived_only_seed]}])
+archived_only = next(t for t in themes.list_themes(conn, mid) if t["name"] == "仅归档匹配")
+themes.archive(conn, archived_only["id"])
+archived_only_new_card = store.insert_card(
+    conn, {"subject_id": mid, "card_type": "move", "title": "不应链接的卡"}
+)
+conn.commit()
+count_before_archived_sync = db.scalar(
+    conn, "SELECT COUNT(*) FROM card_theme WHERE subject_id = ?", (mid,), 0
+)
+archived_only_added = themes.sync_from_digest(
+    conn, mid, [{"name": "仅 归档匹配", "takeaway": "", "card_ids": [archived_only_new_card]}]
+)
+count_after_archived_sync = db.scalar(
+    conn, "SELECT COUNT(*) FROM card_theme WHERE subject_id = ?", (mid,), 0
+)
+harness.check("只有 archived 同名命中时新增链接数为 0", archived_only_added == 0, str(archived_only_added))
+harness.check(
+    "只有 archived 同名命中时不复活也不创建重复主题",
+    db.one(conn, "SELECT status FROM card_theme WHERE id = ?", (archived_only["id"],))["status"] == "archived"
+    and count_after_archived_sync == count_before_archived_sync
+    and all(c["id"] != archived_only_new_card for c in themes.theme_cards(conn, archived_only["id"])),
+    f"theme_count={count_before_archived_sync}->{count_after_archived_sync}",
+)
+
 # 补齐 archive() 的有效路径覆盖（上面的 404 分支只覆盖不存在的主题）。
 archive_links = themes.sync_from_digest(
     conn,
