@@ -88,6 +88,100 @@ items3 = digest.normalize_items(raw3, set(cards_by_id), cards_by_id)
 kinds3 = {cid: it["kind"] for it in items3 for cid in it["card_ids"]}
 harness.check("全基础组判为 basic", kinds3.get(c3) == "basic", str(kinds3))
 
+print("③b 截断绝不丢卡：兜底组自己落进 overflow 时也要把卡接回来")
+# 审查 C1：原实现 `if it["name"] != "其余"` 把兜底组自己的卡排除在 spare 之外，
+# 而「其余」恒在列表尾部 → 5 个模型主题 + 其余时整组被切掉、卡静默消失。
+fake = {100 + i: {"id": 100 + i, "signal": None} for i in range(7)}
+raw6 = [{"name": f"主题{i}", "takeaway": "", "card_ids": [100 + i]} for i in range(6)]
+items6 = digest.normalize_items(raw6, set(fake), fake)
+harness.check(
+    "6 主题 + 1 张散卡 → 6 组（5 主题 + 重建的其余）",
+    len(items6) == 6 and items6[-1]["name"] == "其余",
+    json.dumps(items6, ensure_ascii=False),
+)
+harness.check(
+    "6 主题时一张不丢",
+    sorted(cid for it in items6 for cid in it["card_ids"]) == sorted(fake),
+    str([it["card_ids"] for it in items6]),
+)
+raw5 = [{"name": f"主题{i}", "takeaway": "", "card_ids": [100 + i]} for i in range(5)]
+items5 = digest.normalize_items(raw5, set(fake), fake)
+harness.check(
+    "5 主题 + 其余正好 6 组（其余在下标 5）",
+    len(items5) == 6 and items5[-1]["name"] == "其余",
+    json.dumps(items5, ensure_ascii=False),
+)
+harness.check(
+    "「其余」被切掉后卡全部重新出现",
+    sorted(cid for it in items5 for cid in it["card_ids"]) == sorted(fake),
+    str([it["card_ids"] for it in items5]),
+)
+rest5 = [it for it in items5 if it["name"] == "其余"]
+harness.check(
+    "重建的「其余」收下了被砍的散卡",
+    len(rest5) == 1 and sorted(rest5[0]["card_ids"]) == [105, 106],
+    json.dumps(rest5, ensure_ascii=False),
+)
+# 模型自己返回名为「其余」的主题：不能造出两个同名组（否则截断时接不住卡）
+raw_dup_rest = [
+    {"name": f"主题{i}", "takeaway": "", "card_ids": [100 + i]} for i in range(5)
+] + [{"name": "其余", "takeaway": "模型自己写的", "card_ids": [105]}]
+items_dup = digest.normalize_items(raw_dup_rest, set(fake), fake)
+dup_rests = [it for it in items_dup if it["name"] == "其余"]
+harness.check("「其余」只有一组", len(dup_rests) == 1, json.dumps(items_dup, ensure_ascii=False))
+harness.check(
+    "模型版「其余」吞下了散卡（106）",
+    len(dup_rests) == 1 and 106 in dup_rests[0]["card_ids"] and 105 in dup_rests[0]["card_ids"],
+    json.dumps(dup_rests, ensure_ascii=False),
+)
+
+print("③c 回退分组同样截到 MAX_THEMES，且卡一张不丢")
+# 审查附带 #3：fallback_items 原先是「切片 + append 其余」——若被保留的前 5 组里
+# 已经有一个叫「其余」的组（节点名就是「其余」），就会冒出第二个同名组。
+# 把它放在最前面，保证它落在被保留的那一半里。
+fb_nodes = [store.insert_node(conn, mid, "其余", slug="digest-fb-rest", kind="leaf")]
+fb_nodes += [
+    store.insert_node(conn, mid, f"回退节点{i}", slug=f"digest-fb-{i}", kind="leaf") for i in range(6)
+]
+fb_ids = []
+for i, node_id in enumerate(fb_nodes):
+    cid = store.insert_card(
+        conn,
+        {
+            "subject_id": mid,
+            "session_id": sid,
+            "card_type": "move",
+            "title": f"回退卡{i}",
+            "short_title": f"回退{i}",
+        },
+    )
+    store.link_card_node(conn, cid, node_id)
+    fb_ids.append(cid)
+conn.commit()
+fb_cards = [store.get_card(conn, cid) for cid in fb_ids]
+fb_items = digest.fallback_items(conn, fb_cards)
+# 合同：最多 MAX_THEMES 组、最多一个兜底组、卡一张不丢。
+# 本例里节点名本身就叫「其余」，它排在前 5 组内 → 被砍的卡并进这一组，不会另造一组。
+harness.check("回退分组不超上限", len(fb_items) <= digest.MAX_THEMES, str(len(fb_items)))
+harness.check(
+    "回退截断也不丢卡",
+    sorted(cid for it in fb_items for cid in it["card_ids"]) == sorted(fb_ids),
+    str([it["card_ids"] for it in fb_items]),
+)
+fb_rests = [it for it in fb_items if it["name"] == "其余"]
+harness.check("回退里「其余」只有一组（不造第二个）", len(fb_rests) == 1, str([it["name"] for it in fb_items]))
+# 排序后组序 = 卡片插入序（全是 basic、大小相同）→ 被砍的是最后两组各 1 张。
+# 那一组「其余」本来就含 fb_ids[0]（节点名就叫「其余」），合并后被砍的卡追加在后面。
+# 老实现会冒出两个「其余」：[0] 与 [最后两张]，正是这条要抓的。
+harness.check(
+    "被砍的卡并进了那唯一一组「其余」",
+    len(fb_rests) == 1 and sorted(fb_rests[0]["card_ids"]) == sorted([fb_ids[0], *fb_ids[-2:]]),
+    json.dumps(fb_rests, ensure_ascii=False) + " expected " + str([fb_ids[0], *fb_ids[-2:]]),
+)
+# 收尾：这些回退卡不能留在 sid 里污染后面的收据断言
+conn.execute("UPDATE card SET status = 'deprecated' WHERE id IN (%s)" % ",".join("?" for _ in fb_ids), fb_ids)
+conn.commit()
+
 print("④ 生成：LLM 正常路径")
 mock = {
     "themes": [
@@ -160,6 +254,22 @@ harness.check("空掉的主题整组消失", "单卡主题" not in solo_names, s
 harness.check("其余主题保留且非空", all(it["card_ids"] for it in solo_stored["items"]), json.dumps(solo_stored["items"], ensure_ascii=False))
 client.post(f"/api/cards/{c4}/restore")
 harness.set_mock_response(settings, "digest", json.dumps(mock, ensure_ascii=False))
+
+print("⑦c 撤回的卡也掉出收据（审查 I2：撤回 = 我不认它）")
+# 空守卫说明：⑦/⑦b 只覆盖了「归档」。撤回走的是 status='draft' 这条路，
+# _session_cards 本来就把 draft 放行 → 原实现里撤回的卡仍留在收据上。
+undo_resp = client.post(f"/api/cards/{c2}/undo")
+harness.check("撤回 200", undo_resp.status_code == 200, undo_resp.text[:200])
+harness.check("撤回后是 draft", store.get_card(conn, c2)["status"] == "draft", str(store.get_card(conn, c2).get("status")))
+undone_ids = [cid for it in digest.get(conn, sid)["items"] for cid in it["card_ids"]]
+harness.check("撤回的卡不在收据", c2 not in undone_ids, str(undone_ids))
+harness.check("同组其他卡还在", c1 in undone_ids, str(undone_ids))
+client.post(f"/api/cards/{c2}/confirm")
+harness.check(
+    "重新收下后回到收据",
+    c2 in [cid for it in digest.get(conn, sid)["items"] for cid in it["card_ids"]],
+    str([cid for it in digest.get(conn, sid)["items"] for cid in it["card_ids"]]),
+)
 
 print("⑧ 页面与 API")
 resp = client.post(f"/api/sessions/{sid}/digest")

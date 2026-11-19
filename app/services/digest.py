@@ -14,6 +14,7 @@ GC1 的例外写在 spec：聚类只在本地没有可用模型时走云端，�
 from __future__ import annotations
 
 import json
+import sys
 from typing import Any
 
 from .. import db, prompts, store
@@ -93,14 +94,25 @@ def normalize_items(
         by_name[name] = item
         items.append(item)
 
-    # 未被覆盖的卡进兜底组
+    # 未被覆盖的卡进兜底组。模型自己已经返回了名为「其余」的主题就并进去，
+    # 不造第二个同名组（否则截断时 `next(...)` 只能找到其中一个）。
     leftover = [cid for cid in cards_by_id if cid not in seen]
     if leftover:
-        items.append(
-            {"name": "其余", "takeaway": "这一场没归进任何主题的卡", "kind": "basic", "card_ids": leftover}
-        )
+        existing_rest = by_name.get("其余")
+        if existing_rest is not None:
+            existing_rest["card_ids"].extend(leftover)
+        else:
+            rest_item = {
+                "name": "其余",
+                "takeaway": "这一场没归进任何主题的卡",
+                "kind": "basic",
+                "card_ids": leftover,
+            }
+            by_name["其余"] = rest_item
+            items.append(rest_item)
 
-    # kind 按 signal 重算；一组里强信号占多数就整组算 main（否则一组的呈现会自相矛盾）
+    # kind 按 signal 重算；一组里强信号占一半以上（含一半）就整组算 main
+    #（否则一组的呈现会自相矛盾）
     for item in items:
         kinds = [_kind_of(cards_by_id[cid]) for cid in item["card_ids"] if cid in cards_by_id]
         mains = kinds.count("main")
@@ -109,17 +121,28 @@ def normalize_items(
             item["kind"] = "basic"
 
     # 主题太多就砍到上限——**但卡一张都不许丢**：砍掉的组里的卡全部并进「其余」。
-    if len(items) > MAX_THEMES:
-        overflow = items[MAX_THEMES:]
-        items = items[:MAX_THEMES]
-        spare = [cid for it in overflow for cid in it["card_ids"] if it["name"] != "其余"]
-        if spare:
-            rest = next((it for it in items if it["name"] == "其余"), None)
-            if rest is None:
-                rest = {"name": "其余", "takeaway": "没归进前几个主题的卡", "kind": "basic", "card_ids": []}
-                items.append(rest)
-            rest["card_ids"].extend(spare)
+    return _cap_items(items, "没归进前几个主题的卡")
 
+
+def _cap_items(items: list[dict], takeaway: str) -> list[dict]:
+    """砍到 MAX_THEMES，但卡一张都不许丢。
+
+    砍掉的组里的卡全部并入兜底组——**包括「其余」自己**：它可能整组落在 overflow 里
+    （比如 5 个模型主题 + 其余 = 6 组），此时必须重建一个「其余」把卡接过来。
+    """
+    if len(items) <= MAX_THEMES:
+        return items
+    overflow = items[MAX_THEMES:]
+    items = items[:MAX_THEMES]
+    spare: list[int] = []
+    for item in overflow:
+        spare.extend(item["card_ids"])
+    if spare:
+        rest = next((it for it in items if it["name"] == "其余"), None)
+        if rest is None:
+            rest = {"name": "其余", "takeaway": takeaway, "kind": "basic", "card_ids": []}
+            items.append(rest)
+        rest["card_ids"].extend(spare)
     return items
 
 
@@ -149,15 +172,8 @@ def fallback_items(conn, cards: list[dict]) -> list[dict]:
         item["kind"] = "main" if mains * 2 >= len(item["card_ids"]) and mains else "basic"
     # 强信号的组排前面
     items.sort(key=lambda it: (0 if it["kind"] == "main" else 1, -len(it["card_ids"])))
-    if len(items) > MAX_THEMES:
-        overflow = items[MAX_THEMES:]
-        items = items[:MAX_THEMES]
-        spare = [cid for it in overflow for cid in it["card_ids"]]
-        if spare:
-            items.append(
-                {"name": "其余", "takeaway": "同一场里没归进前几组的卡", "kind": "basic", "card_ids": spare}
-            )
-    return items
+    # 与 normalize_items 同一条截断规则：绝不返回超过 MAX_THEMES 组，卡全并进「其余」
+    return _cap_items(items, "同一场里没归进前几组的卡")
 
 
 # ── 生成与存储 ────────────────────────────────────────────────────────
@@ -233,6 +249,14 @@ def generate(conn, settings: Settings, session_id: int) -> dict:
         model = None
 
     _save(conn, session_id, subject_id, items, status, model)
+    # 星座同步放在 _save 之后：即使它炸了，收据本身已经落库。
+    if subject_id is not None and items:
+        from . import themes as themes_svc  # 局部 import，避免 digest ↔ themes 的循环
+
+        try:
+            themes_svc.sync_from_digest(conn, int(subject_id), items)
+        except Exception as exc:  # noqa: BLE001 —— 星座同步失败不能毁掉收据
+            print(f"[digest] 星座同步失败：{exc}", file=sys.stderr)
     return {"status": status, "items": items, "model": model, "session_id": session_id}
 
 
@@ -303,7 +327,11 @@ def get(conn, session_id: int) -> dict | None:
     except Exception:
         raw_items = []
     allowed_ids = {
-        int(c["id"]) for c in _session_cards(conn, session_id)
+        int(c["id"])
+        for c in _session_cards(conn, session_id)
+        # 撤回的卡（draft）不进收据：撤回 = 我不认它，收据是正面总结不是审计日志。
+        # 手工确认的 draft（存疑卡）也不进——它还没被收下。
+        if c.get("status") == "active"
     }
     kept: list[dict] = []
     for item in raw_items if isinstance(raw_items, list) else []:
