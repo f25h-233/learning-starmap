@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}{{ subject.name }} · 星座{% endblock %}
+
+{% block body %}
+<section class="panel">
+  <div class="panel-head">
+    <h2>{{ subject.name }} · 星座</h2>
+    <a class="btn ghost" href="/cards?subject={{ subject.slug }}&amp;status=active">全部卡</a>
+  </div>
+
+  {% if themes %}
+  <div class="theme-list">
+    {% for t in themes %}
+    <article class="theme-row">
+      <div class="card-item-head">
+        <a href="/theme/{{ t.id }}">{{ t.name }}</a>
+        <span class="chip">{{ t.card_count }} 张</span>
+        {% if t.last_at %}<span class="muted small">最近 {{ t.last_at[:10] }}</span>{% endif %}
+      </div>
+      {% if t.summary %}<div class="draft-essence">{{ t.summary }}</div>{% endif %}
+    </article>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="muted">还没有主题</p>
+  {% endif %}
+
+  <section class="orphan-section">
+    <h3>孤儿卡</h3>
+    {% if orphans %}
+    {% for c in orphans %}
+    <article class="theme-row">
+      <div class="card-item-head"><a href="/card/{{ c.id }}">{{ c.short_title or c.title }}</a></div>
+      <div class="draft-essence">{{ c.trigger_text or c.intuition or c.boundary or c.action or '' }}</div>
+    </article>
+    {% endfor %}
+    {% else %}
+    <p class="muted small">没有未归组的卡</p>
+    {% endif %}
+  </section>
+</section>
+{% endblock %}

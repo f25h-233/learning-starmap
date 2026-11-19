@@ -17,6 +17,17 @@ async function postJSON(url, payload) {
   return res.json();
 }
 
+async function renameTheme(themeId) {
+  const name = window.prompt('新的主题名');
+  if (!name) return;
+  try {
+    await postJSON('/api/themes/' + themeId + '/rename', { name });
+    window.location.reload();
+  } catch (err) {
+    alert('重命名失败：' + err.message);
+  }
+}
+
 // ── 手机相册/拍照的图：长边最多 2048px 再上传 ────────────────
 // 1600px/q85 对截图够，但整页教材的小字会糊；2048px/q90 是清晰度与体积的折中。
 // 小图/截图（≤1.5MB 且长边 ≤2048）原样上传，不做二次编码。

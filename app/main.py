@@ -29,6 +29,7 @@ from .services import chat as chat_svc
 from .services import materials as materials_svc
 from .services import search as search_svc
 from .services import tree as tree_svc
+from .services import themes as themes_svc
 
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATES = Jinja2Templates(directory=str(ROOT / "templates"))
@@ -164,6 +165,14 @@ class TreeIn(BaseModel):
     material_ids: list[int] = Field(default_factory=list)
     replace: bool = False
     pages: str | None = None      # 扫描件读哪几页：'12-16' / '1,3,5'，空则取前几页
+
+
+class RenameIn(BaseModel):
+    name: str
+
+
+class MergeIn(BaseModel):
+    into: int
 
 
 # ── 应用工厂 ──────────────────────────────────────────────────────────
@@ -350,6 +359,44 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
             ),
         )
 
+    @app.get("/theme/{theme_id}", response_class=HTMLResponse)
+    def theme_page(request: Request, theme_id: int, conn=Depends(get_conn)):
+        theme = store.one(conn, "SELECT * FROM card_theme WHERE id = ?", (theme_id,))
+        if theme is None:
+            raise HTTPException(404, "主题不存在")
+        subject_id = int(theme["subject_id"])
+        subj = store.get_subject(conn, subject_id)
+        observe_svc.record(conn, "theme_view", subject_id=subject_id)
+        return TEMPLATES.TemplateResponse(
+            request,
+            "theme.html",
+            page_ctx(
+                request,
+                conn,
+                "cards",
+                subj,
+                theme=theme,
+                cards=themes_svc.theme_cards(conn, theme_id),
+            ),
+        )
+
+    @app.get("/collections", response_class=HTMLResponse)
+    def themes_page(request: Request, subject: str | None = None, conn=Depends(get_conn)):
+        subj = current_subject(conn, subject)
+        observe_svc.record(conn, "cards_view", subject_id=int(subj["id"]))
+        return TEMPLATES.TemplateResponse(
+            request,
+            "themes.html",
+            page_ctx(
+                request,
+                conn,
+                "cards",
+                subj,
+                themes=themes_svc.list_themes(conn, int(subj["id"])),
+                orphans=themes_svc.orphan_cards(conn, int(subj["id"])),
+            ),
+        )
+
     @app.get("/cards", response_class=HTMLResponse)
     def cards_page(
         request: Request,
@@ -361,6 +408,20 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
         conn=Depends(get_conn),
     ):
         subj = current_subject(conn, subject)
+        if not status and not q and not view:
+            observe_svc.record(conn, "cards_view", subject_id=int(subj["id"]))
+            return TEMPLATES.TemplateResponse(
+                request,
+                "themes.html",
+                page_ctx(
+                    request,
+                    conn,
+                    "cards",
+                    subj,
+                    themes=themes_svc.list_themes(conn, int(subj["id"])),
+                    orphans=themes_svc.orphan_cards(conn, int(subj["id"])),
+                ),
+            )
         observe_svc.record(conn, "cards_view", subject_id=int(subj["id"]))
         status_map = {
             "active": ("active",),
@@ -495,6 +556,33 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
     # ═══════════════════════════════════════════════════════════════
     # JSON API
     # ═══════════════════════════════════════════════════════════════
+
+    @app.post("/api/themes/{theme_id}/rename")
+    def api_rename_theme(theme_id: int, payload: RenameIn, conn=Depends(get_conn)):
+        try:
+            theme = themes_svc.rename(conn, theme_id, payload.name)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        if theme is None:
+            raise HTTPException(404, "主题不存在")
+        return {"ok": True, "theme": theme}
+
+    @app.post("/api/themes/{theme_id}/merge")
+    def api_merge_theme(theme_id: int, payload: MergeIn, conn=Depends(get_conn)):
+        try:
+            theme = themes_svc.merge(conn, theme_id, payload.into)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        if theme is None:
+            raise HTTPException(404, "主题不存在")
+        return {"ok": True, "theme": theme}
+
+    @app.post("/api/themes/{theme_id}/archive")
+    def api_archive_theme(theme_id: int, conn=Depends(get_conn)):
+        theme = themes_svc.archive(conn, theme_id)
+        if theme is None:
+            raise HTTPException(404, "主题不存在")
+        return {"ok": True, "theme": theme}
 
     @app.get("/api/health")
     def api_health(conn=Depends(get_conn)):

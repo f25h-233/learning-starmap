@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}{{ theme.name }} · {{ subject.name }}{% endblock %}
+
+{% block body %}
+<section class="panel">
+  <div class="panel-head">
+    <h2>{{ theme.name }}</h2>
+    <a class="btn ghost" href="/cards?subject={{ subject.slug }}">回星座</a>
+  </div>
+  {% if theme.summary %}<p class="draft-essence">{{ theme.summary }}</p>{% endif %}
+  <button class="btn" type="button" onclick="renameTheme({{ theme.id }})">重命名</button>
+
+  {% if cards %}
+  <div class="theme-cards">
+    {% for c in cards %}
+    <article class="card-item">
+      <div class="card-item-head">
+        <a href="/card/{{ c.id }}" title="{{ c.title }}">{{ c.short_title or c.title }}</a>
+      </div>
+      <div class="draft-essence">{{ c.trigger_text or c.intuition or c.boundary or c.action or '' }}</div>
+    </article>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="muted">这个主题暂时没有可展示的卡</p>
+  {% endif %}
+</section>
+{% endblock %}
