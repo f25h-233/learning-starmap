@@ -156,7 +156,7 @@ print("⑩ 卡详情页与卡库：丢弃 → 归档")
 card_html = client.get(f"/card/{cid_user}").text
 harness.check("详情页有归档按钮", "archiveCard(" in card_html, card_html[:200])
 harness.check("详情页不再有「丢弃」", ">丢弃<" not in card_html, card_html[:200])
-cards_html = client.get("/cards?subject=math").text
+cards_html = client.get("/cards?subject=math&status=active").text
 harness.check("卡库有归档按钮", "archiveCard(" in cards_html, cards_html[:200])
 
 print("⑪ 归档卡仍可搜索（Archive 而非 Delete 的字面承诺）")

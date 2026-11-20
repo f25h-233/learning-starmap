@@ -429,8 +429,7 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
             "deprecated": ("deprecated",),
             "all": ("active", "draft", "deprecated"),
         }
-        # 显式给了 status → 平铺列表（老入口的语义不变）；
-        # 什么都没给 → 默认进主题视图这个分支在 Task 5 接上，现在先按 active 平铺。
+        # 显式 status/q/view 走平铺、搜索或休眠入口；缺省请求已由上方早退分支返回主题页。
         resolved = status or "active"
         statuses = status_map.get(resolved, ("active",))
         dormant = view == "dormant"
