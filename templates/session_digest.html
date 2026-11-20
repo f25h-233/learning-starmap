@@ -14,10 +14,12 @@
   </p>
 
   {% if items %}
-    {% for item in items %}
-    <article class="digest-item {{ 'main' if item.kind == 'main' else 'basic' }}">
+    {% set mains = items | selectattr('kind', 'equalto', 'main') | list %}
+    {% set basics = items | selectattr('kind', 'equalto', 'basic') | list %}
+    {% for item in mains %}
+    <article class="digest-item main">
       <h3>{{ item.name }}
-        <span class="chip {{ 'ghost' if item.kind == 'basic' else '' }}">{{ '难点' if item.kind == 'main' else '基础' }}</span>
+        <span class="chip">难点</span>
       </h3>
       {% if item.takeaway %}<p class="digest-takeaway">{{ item.takeaway }}</p>{% endif %}
       <ul class="plain-list">
@@ -27,6 +29,24 @@
       </ul>
     </article>
     {% endfor %}
+{%- if basics %}
+<details class="basic-supply">
+  <summary>基础补给（{{ basics | length }} 组 / {{ basics | map(attribute='cards') | map('length') | sum }} 张）</summary>
+  {% for item in basics %}
+  <article class="digest-item basic">
+    <h3>{{ item.name }}
+      <span class="chip ghost">基础</span>
+    </h3>
+    {% if item.takeaway %}<p class="digest-takeaway">{{ item.takeaway }}</p>{% endif %}
+    <ul class="plain-list">
+      {% for c in item.cards %}
+      <li><a href="/card/{{ c.id }}" title="{{ c.title }}">{{ c.handle }}</a></li>
+      {% endfor %}
+    </ul>
+  </article>
+  {% endfor %}
+</details>
+{%- endif %}
   {% else %}
     <p class="muted">本场还没有卡。聊一轮再回来。</p>
   {% endif %}

@@ -29,6 +29,14 @@ math = store.get_subject(conn, "math")
 mid = int(math["id"])
 
 
+def _raises(fn) -> bool:
+    try:
+        fn()
+    except ValueError:
+        return True
+    return False
+
+
 def make_session(title, card_titles):
     sid = store.create_session(conn, mid, title=title)
     ids = []
@@ -169,6 +177,46 @@ harness.check("归档卡不在主题页", all(c["id"] != a1 for c in page_cards)
 counts = {t["id"]: t["card_count"] for t in themes.list_themes(conn, mid)}
 harness.check("计数跟着减", counts.get(theme_id) == 2, str(counts))
 
+print("⑦b 星座侧只认 active（终审 I1）：draft 卡不进链接、不进主题页、不计卡数")
+# 收据侧（digest.get）早已只认 active；星座侧曾认 active+draft → 撤回的卡在收据里消失、
+# 星座页还挂着「收下这张卡」。两边口径必须一致。
+draft_sid, [dk_active, dk_draft] = make_session("星座口径场", ["口径活卡", "口径草稿"])
+conn.execute("UPDATE card SET status = 'draft' WHERE id = ?", (dk_draft,))
+conn.commit()
+draft_added = themes.sync_from_digest(
+    conn, mid, [{"name": "口径主题", "takeaway": "只看 active", "card_ids": [dk_active, dk_draft]}]
+)
+harness.check("只链接 active 的 1 张", draft_added == 1, str(draft_added))
+kj_theme = next(t for t in themes.list_themes(conn, mid) if t["name"] == "口径主题")
+harness.check("主题卡数只数 active", kj_theme["card_count"] == 1, str(kj_theme["card_count"]))
+harness.check(
+    "theme_cards 不含 draft",
+    {c["id"] for c in themes.theme_cards(conn, kj_theme["id"])} == {dk_active},
+    str([c["id"] for c in themes.theme_cards(conn, kj_theme["id"])]),
+)
+# 整组都是 draft 时不该凭空建出一个 0 张的空主题（否则星座页仍有它）
+all_draft_added = themes.sync_from_digest(
+    conn, mid, [{"name": "全草稿主题", "takeaway": "", "card_ids": [dk_draft]}]
+)
+harness.check("全 draft 组不建主题也不链接", all_draft_added == 0 and all(
+    t["name"] != "全草稿主题" for t in themes.list_themes(conn, mid)
+), str([t["name"] for t in themes.list_themes(conn, mid)]))
+
+# 撤回一条已经在组里的卡：主题页与计数都要把它掉出去
+withdraw_sid, [wd_card] = make_session("撤回口径场", ["会被撤回的口径卡"])
+conn.commit()
+themes.sync_from_digest(conn, mid, [{"name": "撤回口径", "takeaway": "", "card_ids": [wd_card]}])
+wd_theme = next(t for t in themes.list_themes(conn, mid) if t["name"] == "撤回口径")
+harness.check("撤回前在主题页", any(c["id"] == wd_card for c in themes.theme_cards(conn, wd_theme["id"])))
+withdrawn = cards.undo_accept(conn, settings, wd_card)
+harness.check("撤回成功（status=draft）", withdrawn is not None and withdrawn.get("status") == "draft", str(withdrawn))
+harness.check("撤回后不在主题页", all(c["id"] != wd_card for c in themes.theme_cards(conn, wd_theme["id"])))
+harness.check(
+    "撤回后卡数归零",
+    {t["id"]: t["card_count"] for t in themes.list_themes(conn, mid)}.get(wd_theme["id"]) == 0,
+    str({t["id"]: t["card_count"] for t in themes.list_themes(conn, mid)}.get(wd_theme["id"])),
+)
+
 print("⑧ 重命名与合并")
 renamed = themes.rename(conn, theme_id, "端点能不能谈")
 harness.check("重命名返回新名字", renamed is not None and renamed["name"] == "端点能不能谈", str(renamed))
@@ -298,6 +346,44 @@ harness.check(
     and all(c["id"] != archived_only_new_card for c in themes.theme_cards(conn, archived_only["id"])),
     f"theme_count={count_before_archived_sync}->{count_after_archived_sync}",
 )
+
+print("⑧d 重命名查归一同名（终审 I4）")
+# 两个主题改成同名后，sync 只命中第一个，第二个变僵尸 → 必须在 rename 时就拦住。
+seed_a = store.insert_card(conn, {"subject_id": mid, "card_type": "move", "title": "改名甲种子"})
+seed_b = store.insert_card(conn, {"subject_id": mid, "card_type": "move", "title": "改名乙种子"})
+conn.commit()
+themes.sync_from_digest(conn, mid, [{"name": "改名甲", "takeaway": "", "card_ids": [seed_a]}])
+themes.sync_from_digest(conn, mid, [{"name": "改名乙", "takeaway": "", "card_ids": [seed_b]}])
+rename_a = next(t for t in themes.list_themes(conn, mid) if t["name"] == "改名甲")
+rename_b = next(t for t in themes.list_themes(conn, mid) if t["name"] == "改名乙")
+try:
+    themes.rename(conn, rename_b["id"], "改名甲")
+    harness.check("改成已有 active 同名 → ValueError", False, "没有抛 ValueError")
+except ValueError as exc:
+    harness.check("改成已有 active 同名 → ValueError", "同名" in str(exc) and "合并" in str(exc), str(exc))
+harness.check(
+    "撞名失败后名字没被改掉",
+    store.one(conn, "SELECT name FROM card_theme WHERE id = ?", (rename_b["id"],))["name"] == "改名乙",
+    str(store.one(conn, "SELECT name FROM card_theme WHERE id = ?", (rename_b["id"],))),
+)
+harness.check(
+    "撞名判定按归一化（空白差异也算同名）",
+    _raises(lambda: themes.rename(conn, rename_b["id"], "改名 甲")),
+    "全角/空格差异没被当成同名",
+)
+harness.check(
+    "改成自己原名 → 允许",
+    themes.rename(conn, rename_a["id"], "改名甲") is not None,
+    "改成自己原名被拒",
+)
+harness.check(
+    "与已归档主题同名 → 允许（归档的不占名字）",
+    themes.rename(conn, rename_b["id"], "辅助函数") is not None,
+    "归档主题的旧名挡住了重命名",
+)
+# 清理：把两个改名主题归档，不给后面的「全学科计数」留下多余 active 主题
+themes.archive(conn, rename_a["id"])
+themes.archive(conn, next(t for t in themes.list_themes(conn, mid) if t["name"] == "辅助函数")["id"])
 
 # 补齐 archive() 的有效路径覆盖（上面的 404 分支只覆盖不存在的主题）。
 archive_links = themes.sync_from_digest(

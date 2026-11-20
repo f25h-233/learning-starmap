@@ -42,6 +42,51 @@ harness.check(
     str(store.get_card(conn, cid_draft).get("accepted_by")),
 )
 
+print("②b 显式 active 不再静默获得 accepted_by='auto'（终审 M-b）")
+# 调用方亲口说了 status='active'，就意味着它自己知道这张卡是谁收下的；
+# 静默补 auto 会让「自动化收下的卡」统计与撤销窗口沾上手工卡。
+cid_explicit_active = store.insert_card(
+    conn, {"subject_id": mid, "card_type": "move", "title": "显式 active 卡", "status": "active"}
+)
+conn.commit()
+ea = store.get_card(conn, cid_explicit_active)
+harness.check("显式 active 仍是 active", ea["status"] == "active", str(ea["status"]))
+harness.check("显式 active 不补 accepted_by", ea.get("accepted_by") is None, str(ea.get("accepted_by")))
+harness.check("显式 active 不补 accepted_at", ea.get("accepted_at") is None, str(ea.get("accepted_at")))
+harness.check("显式 active 不可撤销（不是 auto 收下的）", cards.can_undo(ea) is False, str(ea.get("accepted_by")))
+# 反方向：不传 status 的调用方仍要拿到 auto + accepted_at（否则自动收下的统计全空）
+cid_implicit = store.insert_card(
+    conn, {"subject_id": mid, "card_type": "move", "title": "不传 status 卡"}
+)
+conn.commit()
+harness.check(
+    "不传 status 仍默认 auto 收下",
+    store.get_card(conn, cid_implicit).get("accepted_by") == "auto"
+    and bool(store.get_card(conn, cid_implicit).get("accepted_at")),
+    str(store.get_card(conn, cid_implicit)),
+)
+# 调用方自己传的 accepted_by 不能在 active 分支被覆盖成 auto
+cid_user_side = store.insert_card(
+    conn,
+    {"subject_id": mid, "card_type": "move", "title": "带 accepted_by 的卡", "accepted_by": "user", "accepted_at": "2026-11-18T00:00:00Z"},
+)
+conn.commit()
+harness.check(
+    "调用方给的 accepted_by / accepted_at 原样保留",
+    store.get_card(conn, cid_user_side).get("accepted_by") == "user"
+    and store.get_card(conn, cid_user_side).get("accepted_at") == "2026-11-18T00:00:00Z",
+    str(store.get_card(conn, cid_user_side)),
+)
+# extract_from_turn 是唯一的产品级调用方：它显式传 accepted_by='auto'，不受本条改动影响
+from app.services import cards as cards_svc  # noqa: PLC0415
+
+EXTRACT_SRC = (Path(__file__).resolve().parent.parent / "app" / "services" / "cards.py").read_text(encoding="utf-8")
+harness.check(
+    "extract_from_turn 显式传 accepted_by='auto'（M-b 未改变产品路径）",
+    '"accepted_by": "auto"' in EXTRACT_SRC and '"status": "active"' in EXTRACT_SRC,
+    "cards.py 里没有显式 accepted_by",
+)
+
 print("③ 撤销窗口：24h 内可撤，过点拒绝")
 card = store.get_card(conn, cid)
 harness.check("新卡可撤销", cards.can_undo(card) is True)

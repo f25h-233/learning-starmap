@@ -696,14 +696,17 @@ G4（导出「会的部分」）与 §11.2 的「外缘」都依赖同一个东�
 | `problem.rating`（Elo） | schema | 字段已建 | M3 开始写 |
 | `POST /api/cards/confirm-drafts` | `app/main.py` | ✅ 2026-11-18 已实现（subject/session scoped，幂等，逐张索引） | M1.5 |
 | `card.short_title` | schema | ✅ 0006 迁移；prompt 已写；旧卡回填脚本 | M1.5 |
-| `POST /api/cards/{id}/undo` | `app/main.py` | ✅ 2026-11-18（24h 窗口；过期 400） | M1.5 |
-| `POST /api/cards/{id}/archive` / `restore` | `app/main.py` | ✅ 2026-11-18（Archive 而非 Delete） | M1.5 |
+| `POST /api/cards/{card_id}/undo` | `app/main.py` | ✅ 2026-11-18（24h 窗口；过期 400） | M1.5 |
+| `POST /api/cards/{card_id}/archive` / `restore` | `app/main.py` | ✅ 2026-11-18（Archive 而非 Delete） | M1.5 |
 | `POST /api/cards/undo-accepted` | `app/main.py` | ✅ 2026-11-18（按 subject/session 批量撤回） | M1.5 |
-| `POST /api/sessions/{id}/digest` | `app/main.py` | ✅ 2026-11-18（LLM 聚类 + 确定性回退） | M1.5 |
-| `GET /api/sessions/{id}/digest` | `app/main.py` | ✅ 2026-11-18（读已存的收据；未生成时返回 null） | M1.5 |
+| `POST /api/sessions/{session_id}/digest` | `app/main.py` | ✅ 2026-11-18（LLM 聚类 + 确定性回退） | M1.5 |
+| `GET /api/sessions/{session_id}/digest` | `app/main.py` | ✅ 2026-11-18（读已存的收据；未生成时返回 null） | M1.5 |
+| `POST /api/themes/{theme_id}/rename` | `app/main.py` | ✅ 2026-11-20（body `{name}`；撞同 subject 内 active 同名 400「请改用合并」；空名 400） | M1.5 |
+| `POST /api/themes/{theme_id}/merge` | `app/main.py` | ✅ 2026-11-20（body `{into}`；同 subject、非自合并；源归档并清空链接） | M1.5 |
 | `GET` / `POST /api/config/card_mode` | `app/main.py` | ✅ 2026-11-18（领域模式 `new` / `review`，存 `app_config`） | M1.5 |
+| `POST /api/themes/{theme_id}/archive` | `app/main.py` | ✅ 2026-11-20（主题归档；默认列表不再返回它） | M1.5 |
 | `session_digest` / `card_theme` / `card_theme_link` | schema | ✅ 0007 迁移 | M1.5 |
-| `store.insert_card` 默认值 | `app/store.py` | ⚠️ **行为变更**：默认 `status='active'`、`accepted_by='auto'`；显式 `status` 仍尊重 | M1.5 |
+| `store.insert_card` 默认值 | `app/store.py` | ⚠️ **行为变更**：调用方不传 `status` 时默认 `status='active'`；只有这种情况补 `accepted_by='auto'` / `accepted_at`。显式 `status` 一律尊重，不再补 `auto` | M1.5 |
 
 **约定**：任何里程碑要改上表已有契约，必须在本节留下变更记录（谁改的、为什么、下游谁受影响）。**不许在实现时静默改签名**——那会让后续里程碑的 `Consumes` 全对不上。
 
@@ -717,6 +720,8 @@ G4（导出「会的部分」）与 §11.2 的「外缘」都依赖同一个东�
 - 新增 `POST /api/cards/confirm-drafts`（query: `subject_id` / `session_id`；返回 `confirmed`；幂等；逐张走 `cards.confirm_card`，含嵌入索引）。
 - `card` 新增 `short_title`（TEXT，可空）；`cards.extract_from_turn` 输出新增该字段；`sanitize_card` 截断 12 字；旧卡用 `scripts/backfill_short_titles.py` 回填。
 - `extract_from_turn` 签名未变。
+- **`store.insert_card` 默认值变更：调用方不传 `status` 时 `draft` → `active`，并默认 `accepted_by='auto'` / `accepted_at=now`**。显式传 `status`（含 `'active'`）一律尊重、不再补 `auto`；显式传 `status='draft'` 仍保持 `accepted_by=NULL`。改动理由见 D0（人工确认队列被证实是行政负担）；下游受影响：任何直接调 `store.insert_card` 造「待确认卡」的调用点，现在必须显式传 `status='draft'`。
+- `app/db.py:db.migrate` 行为收窄：每个迁移与 `schema_version` 写入现在在**同一个事务**里，失败整份回滚（此前是「脚本先逐句落地、版本号后补」，中途失败会把库卡在旧版本）。签名与返回值不变。
 
 ---
 

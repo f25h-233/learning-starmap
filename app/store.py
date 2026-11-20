@@ -463,11 +463,14 @@ def insert_card(conn, values: dict) -> int:
     payload: dict[str, Any] = {k: values.get(k) for k in CARD_COLUMNS if k in values}
     payload["tags"] = json.dumps(parse_tags(values.get("tags")), ensure_ascii=False)
     payload.setdefault("source_kind", "borrowed")
-    # M1.5-1：新卡默认自动收下。draft 只有在调用方**显式**要求时才出现
-    # （存疑卡、或者 store 层被测试直接写入时）。
-    explicit = values.get("status")
-    payload["status"] = explicit or "active"
-    if payload["status"] == "active":
+    # M1.5-1：**调用方根本没传 status**时才默认自动收下（active + auto + accepted_at）。
+    # 显式传 status 的调用方对自己的卡负责：传 'active' 不再被静默塞进 accepted_by='auto'
+    #（那会把手工卡算进「自动收下」的统计与撤销窗口），传 'draft' 自然也没有收下记录。
+    # 产品路径 `cards.extract_from_turn` 是显式传 accepted_by='auto' 的，不受影响。
+    if "status" in values:
+        payload["status"] = values.get("status")
+    else:
+        payload["status"] = "active"
         payload.setdefault("accepted_by", "auto")
         payload.setdefault("accepted_at", utcnow())
     now = utcnow()

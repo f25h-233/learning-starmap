@@ -108,6 +108,8 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
 .session-list small { color: var(--muted); font-weight: 400; font-size: 11px; }
 .session-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar-foot { padding: 10px 14px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+.sidebar-foot .stat { line-height: 1.6; }
+.sidebar-foot .observe { color: var(--muted); opacity: .85; }
 .sidebar-foot .embed.ok { color: var(--accent); }
 .sidebar-foot .embed.off { color: var(--warn); }
 
@@ -422,6 +424,65 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
 }
 .icon-btn:hover { color: var(--text); background: #f0f3f5; }
 .icon-btn.active { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+
+/* ── 收据 / 星座（M1.5-2 / M1.5-3） ─────────────────────
+   收据页是「先看难点再翻补给」，星座页是「主题列表 + 孤儿桶」。
+   全部沿用既有变量，不引新配色。 */
+.session-digest { display: flex; flex-direction: column; gap: 2px; }
+
+.digest-line {
+  display: flex; align-items: baseline; gap: 8px;
+  padding: 5px 0; min-width: 0;
+  border-bottom: 1px solid #f0f3f5;
+}
+.digest-line:last-child { border-bottom: none; }
+.digest-name { font-weight: 600; font-size: 13px; white-space: nowrap; flex: 0 0 auto; }
+.digest-takeaway { color: var(--muted); font-size: 12px; }
+/* 右栏只有 300px：一行截断，不撑破栏宽；全量收据页里的 takeaway 照常换行 */
+.digest-line .digest-takeaway {
+  min-width: 0; flex: 1 1 auto;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* 主收据：难点组；基础组收进「基础补给」，但视觉上仍是同一套卡片 */
+.digest-item { margin: 4px 0 14px; padding-left: 10px; }
+.digest-item h3 { font-size: 15px; margin: 0 0 4px; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.digest-item.main { border-left: 3px solid var(--accent); }
+.digest-item.basic { border-left: 3px solid var(--line); margin-bottom: 10px; }
+.digest-item.main h3 { color: var(--text); font-weight: 600; }
+.digest-item.basic h3 { color: var(--muted); font-weight: 500; }
+.digest-takeaway + ul { margin-top: 6px; }
+
+.basic-supply { margin: 6px 0 14px; }
+.basic-supply summary {
+  cursor: pointer; user-select: none; list-style: none;
+  color: var(--muted); font-size: 12px; padding: 6px 2px;
+}
+.basic-supply summary::-webkit-details-marker { display: none; }
+.basic-supply summary::before { content: '▸ '; }
+.basic-supply[open] summary::before { content: '▾ '; }
+.basic-supply summary:hover { color: var(--accent); }
+.basic-supply[open] summary { border-bottom: 1px dashed var(--line); margin-bottom: 8px; }
+.basic-supply .digest-item { padding-left: 8px; }
+
+/* 星座：主题是一条条带分隔线的行；卡用网格铺开 */
+.theme-list { display: flex; flex-direction: column; }
+.theme-row {
+  display: block; padding: 10px 2px; border-bottom: 1px solid #f0f3f5;
+  border-radius: 6px;
+}
+.theme-row:hover { background: #f7f9fa; text-decoration: none; }
+.theme-row:last-child { border-bottom: none; }
+.theme-row .card-item-head { margin-bottom: 2px; }
+
+.orphan-section { margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+.orphan-section .theme-row .draft-essence { -webkit-line-clamp: 2; }
+
+.theme-cards {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 12px;
+}
+.theme-cards .card-item { margin-bottom: 0; }
 
 /* 从搜索结果跳回来的那一轮：闪一下，别让眼睛找 */
 .msg.flash { animation: msg-flash 1.1s ease-out 2; border-radius: 12px; }

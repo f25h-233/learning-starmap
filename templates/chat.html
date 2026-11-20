@@ -139,12 +139,28 @@
     </h3>
     <div id="session-digest" class="session-digest">
       {% if digest_preview %}
-        {% for item in digest_preview %}
+        {% set mains = digest_preview | selectattr('kind', 'equalto', 'main') | list %}
+        {% set basics = digest_preview | selectattr('kind', 'equalto', 'basic') | list %}
+        {% for item in mains %}
         <div class="digest-line">
           <span class="digest-name">{{ item.name }}</span>
           <span class="digest-takeaway">{{ item.takeaway }}</span>
         </div>
         {% endfor %}
+        {% if basics %}
+        <details class="basic-supply">
+          <summary>基础补给（{{ basics | length }} 组）</summary>
+          {% for item in basics %}
+          <div class="digest-line">
+            <span class="digest-name">{{ item.name }}</span>
+            <span class="digest-takeaway">{{ item.takeaway }}</span>
+          </div>
+          {% endfor %}
+        </details>
+        {% endif %}
+        {% if not mains and not basics %}
+        <p class="muted small">收据里这时候没有活着的卡。</p>
+        {% endif %}
       {% else %}
         <p class="muted small">还没有收据。点「收个尾」把本场压成 3–5 条线索。</p>
       {% endif %}

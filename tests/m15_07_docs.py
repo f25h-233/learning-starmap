@@ -55,6 +55,9 @@ S664 = section(SPEC, "### 6.6.4", "### 6.6.5")
 S667 = section(SPEC, "### 6.6.7", "\n## §7")
 S71 = section(SPEC, "## §7 M2 · 闸门", "### 7.2")
 S12 = section(SPEC, "## §12 跨里程碑接口约定", "\n## §13")
+SECTION_M15_LOG = section(S12, "**M1.5 变更记录", "\n---") or section(
+    S12, "**M1.5 变更记录", "## §13"
+)
 S15 = section(SPEC, "## §15 变更记录")
 SCARD = section(SCHEMA, "### `card`\n", "### `card_node`")
 README_TAIL = section(README, "## 已知的坑 / 现状")
@@ -101,7 +104,7 @@ if len(M15_CELLS) == 8:
 print("⑤ §12 契约表补了新端点")
 for token in (
     "/api/cards/undo-accepted",
-    "/api/sessions/{id}/digest",
+    "/api/sessions/{session_id}/digest",
     "/api/config/card_mode",
     "card_theme",
     "session_digest",
@@ -110,8 +113,32 @@ for token in (
     harness.check(f"§12 提到 {token}", token in S12, "§12 段里没有")
 harness.check(
     "§12 有 GET digest 行（实现同时注册了 GET）",
-    "| `GET /api/sessions/{id}/digest` |" in S12,
+    "| `GET /api/sessions/{session_id}/digest` |" in S12,
     "只补了 POST，缺 GET",
+)
+harness.check(
+    "§12 有 POST digest 行",
+    "| `POST /api/sessions/{session_id}/digest` |" in S12,
+    "缺 POST digest 行",
+)
+# 终审 M-a：`{id}` 是简写，与真实路由 /api/cards/{card_id}/… 对不上，下游 Copier 时会
+# 照抄错的参数名。§12 段里不许再出现裸 `{id}`。
+harness.check("§12 不再有 {id} 简写", "{id}" not in S12, "§12 里仍有 /{id}/")
+this_mile = ""
+for name in ("POST /api/themes/{theme_id}/rename", "POST /api/themes/{theme_id}/merge", "POST /api/themes/{theme_id}/archive"):
+    # 用「表格行」而不是「子串」判定：光有 `/api/themes/` 这一个词不算数
+    line = first_line(S12, f"| `{name}` |")
+    harness.check(f"§12 有 `{name}` 行", bool(line), "§12 里没有这条 API")
+    this_mile += line
+harness.check(
+    "三条主题 API 都归 M1.5", all("| M1.5 |" in first_line(S12, f"| `{n}` |") for n in
+                                    ("POST /api/themes/{theme_id}/rename", "POST /api/themes/{theme_id}/merge", "POST /api/themes/{theme_id}/archive")),
+    this_mile,
+)
+harness.check(
+    "§12 变更记录写了 insert_card 默认值变更（draft → active）",
+    "insert_card" in SECTION_M15_LOG and "active" in SECTION_M15_LOG,
+    SECTION_M15_LOG[-300:],
 )
 
 print("⑥ §6.6.3 只给真正做到的项打勾")

@@ -70,8 +70,29 @@ def connect(db_path: str | Path) -> sqlite3.Connection:
     return conn
 
 
+def _sql_text(value: str) -> str:
+    """把值包成 SQL 字面量。迁移脚本里要内嵌版本标记，参数绑定进不去 executescript。"""
+    return "'" + str(value).replace("'", "''") + "'"
+
+
 def migrate(conn: sqlite3.Connection, migrations_dir: str | Path = MIGRATIONS_DIR) -> list[str]:
-    """按文件名前缀顺序执行 .sql。所有 DDL 都写了 IF NOT EXISTS，重跑是安全的。"""
+    """按文件名前缀顺序执行 .sql，**每个迁移是一个原子单元**。
+
+    脚本和 `schema_version` 标记写在同一个事务里：要么表结构与版本号一起生效，
+    要么整份回滚。半执行的迁移比失败本身更糟——版本号没记上、表却改了一半，
+    重跑必然炸在 `duplicate column`，库就永久卡在那一版（0007 正是 ADD COLUMN +
+    RENAME/DROP 混排）。所以这里用 `executescript("BEGIN;…COMMIT;")` 显式包裹，
+    出错先 `rollback()` 再抛。
+
+    两个历史事实，别在别处当成「重跑安全」来用：
+
+      1. 0004 / 0005 / 0006 / 0007 里有裸 `ALTER TABLE … ADD COLUMN`（没有
+         `IF NOT EXISTS` 可以写），**手工重跑那一段一定会失败**。原子化保证的是
+         「失败=整份回滚」，不是「同一份文件可以跑两次」。
+      2. 0003 里 `PRAGMA foreign_keys = OFF/ON` 是给重建 material 表用的。PRAGMA
+         在事务内是空操作，所以这里在事务外先真的关掉、跑完再恢复——否则
+         `DROP TABLE material` 会把 node_source.material_id 抹成 NULL。
+    """
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS schema_version (
@@ -90,12 +111,28 @@ def migrate(conn: sqlite3.Connection, migrations_dir: str | Path = MIGRATIONS_DI
         version = int(prefix)
         if version in applied:
             continue
-        conn.executescript(path.read_text(encoding="utf-8"))
-        conn.execute(
-            "INSERT OR REPLACE INTO schema_version(version, name, applied_at) VALUES (?,?,?)",
-            (version, path.name, utcnow()),
+        sql = path.read_text(encoding="utf-8")
+        # PRAGMA foreign_keys 在事务里不生效：要关就关在 BEGIN 之前，跑完（无论成败）恢复。
+        toggles_fk = "foreign_keys" in sql.lower()
+        if toggles_fk:
+            conn.execute("PRAGMA foreign_keys = OFF")
+        script = (
+            "BEGIN;\n"
+            + sql
+            + "\n;\n"
+            + "INSERT OR REPLACE INTO schema_version(version, name, applied_at) VALUES ({}, {}, {});\n".format(
+                version, _sql_text(path.name), _sql_text(utcnow())
+            )
+            + "COMMIT;"
         )
-        conn.commit()
+        try:
+            conn.executescript(script)
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            if toggles_fk:
+                conn.execute("PRAGMA foreign_keys = ON")
         ran.append(path.name)
     return ran
 
