@@ -60,19 +60,48 @@ def _subject_clause(subject_id: int | None, column: str = "subject_id") -> tuple
 
 
 def summary(conn, subject_id: int | None = None) -> dict:
-    """§17.4 的三个数 + 分项。全是可直接复核的计数，不做加权。"""
+    """使用信号。口径写在每一段注释里——这些数字是拿来做决定的，口径必须可复核。
+
+    M1.5-6 退役了「确认率」：它衡量的是「用户愿不愿意处理队列」，
+    不是「卡好不好」，而且被早期测试批次污染（调研 10-synthesis §8.1）。
+    """
     clause, params = _subject_clause(subject_id)
+
     cards = db.one(
         conn,
         "SELECT COALESCE(SUM(status = 'active'), 0) AS active, "
-        "       COALESCE(SUM(status = 'draft'), 0) AS draft "
+        "       COALESCE(SUM(status = 'draft'), 0) AS draft, "
+        "       COALESCE(SUM(status = 'deprecated'), 0) AS archived "
         "FROM card WHERE 1 = 1" + clause,
         params,
     ) or {}
     active = int(cards.get("active") or 0)
     draft = int(cards.get("draft") or 0)
+    archived = int(cards.get("archived") or 0)
     total = active + draft
-    rate = round(active / total, 4) if total else None
+
+    # 归档率：分母是「曾经进过卡库的」（active + deprecated），不含 draft。
+    # draft 从没进过卡库，把它算进分母会稀释这个数。
+    accepted_total = active + archived
+    archive_rate = round(archived / accepted_total, 4) if accepted_total else None
+
+    # 收据展开率：有收据的会话里，有多少被真的点开过。
+    # 分子只数有 digest_view 的**不同会话**，不数点击次数——点两次不等于两份收据。
+    digest_sessions = int(
+        scalar(conn, "SELECT COUNT(*) FROM session_digest WHERE 1 = 1" + clause, params, 0)
+    )
+    opened_sessions = int(
+        scalar(
+            conn,
+            "SELECT COUNT(DISTINCT session_id) FROM ui_event "
+            "WHERE kind = 'digest_view' AND session_id IS NOT NULL" + clause,
+            params,
+            0,
+        )
+    )
+    digest_open_rate = (
+        round(min(1.0, opened_sessions / digest_sessions), 4) if digest_sessions else None
+    )
 
     marks = ",".join("?" for _ in REVISIT_KINDS)
     revisits = int(
@@ -118,13 +147,17 @@ def summary(conn, subject_id: int | None = None) -> dict:
     return {
         "cards_active": active,
         "cards_draft": draft,
+        "cards_archived": archived,
         "cards_total": total,
-        "confirm_rate": rate,
-        "confirm_pct": f"{round(rate * 100)}%" if rate is not None else "—",
         "revisits": revisits,
         "searches": searches,
         "search_opens": search_opens,
+        "ten_sec_recalls": ten_sec,
         "digest_views": digest_views,
         "theme_views": theme_views,
-        "ten_sec_recalls": ten_sec,
+        "archive_rate": archive_rate,
+        "archive_pct": f"{round(archive_rate * 100)}%" if archive_rate is not None else "—",
+        "digest_open_rate": digest_open_rate,
+        "digest_pct": f"{round(digest_open_rate * 100)}%" if digest_open_rate is not None else "—",
+        "gate_uses": 0,   # M2 接 gate_log 后填；先留键，免得页面到处加 if
     }

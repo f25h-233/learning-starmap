@@ -42,6 +42,9 @@
       <div class="stat observe">
         回看 {{ observation.revisits }} 次 · 十秒找回 {{ observation.ten_sec_recalls }} 次
       </div>
+      <div class="stat observe">
+        归档 {{ observation.archive_pct }} · 收据展开 {{ observation.digest_pct }}
+      </div>
       <label class="tier-picker" title="低：只记被推翻/真卡住的；中：加上能迁移的；高：学新东西时多记一些">
         抽卡密度
         <select onchange="setTier(this.value)">
