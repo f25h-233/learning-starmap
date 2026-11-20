@@ -48,6 +48,7 @@ chat    = ["deepseek:deepseek-chat", "siliconflow:deepseek-ai/DeepSeek-V4.1-Flas
 tree    = ["deepseek:deepseek-chat"]
 extract = ["deepseek:deepseek-chat"]
 grade   = ["deepseek:deepseek-chat"]
+digest  = ["deepseek:deepseek-chat"]   # 本场收据的主题聚类（M1.5）；缺省时落回 default
 
 # ── 本地嵌入 ─────────────────────────────────────────────────────────
 # 嵌入必须本地跑。没装 Ollama 也能用——检索会自动退化成 FTS5 关键词路。
