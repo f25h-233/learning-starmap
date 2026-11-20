@@ -196,10 +196,14 @@ def _card_lines(conn, cards: list[dict]) -> str:
 
 
 def _session_cards(conn, session_id: int) -> list[dict]:
-    """收据只收「这场对话长出来的、还在库里的卡」。归档/删除的不算。"""
+    """收据只收这场对话里**已被收下**的卡；存疑/撤回/归档都不进。
+
+    口径是 generate 与 get 的**唯一**来源：全 draft 的会话这里就是空，
+    generate 不再白花一次模型调用去总结一堆用户还没认的卡。
+    """
     found = store.rows(
         conn,
-        "SELECT * FROM card WHERE session_id = ? AND status IN ('active','draft') ORDER BY id",
+        "SELECT * FROM card WHERE session_id = ? AND status = 'active' ORDER BY id",
         (session_id,),
     )
     for card in found:
@@ -326,13 +330,9 @@ def get(conn, session_id: int) -> dict | None:
         raw_items = json.loads(row.get("items_json") or "[]")
     except Exception:
         raw_items = []
-    allowed_ids = {
-        int(c["id"])
-        for c in _session_cards(conn, session_id)
-        # 撤回的卡（draft）不进收据：撤回 = 我不认它，收据是正面总结不是审计日志。
-        # 手工确认的 draft（存疑卡）也不进——它还没被收下。
-        if c.get("status") == "active"
-    }
+    # 存下来的 items 是生成时的快照；按**现在**的卡状态重算。当前收进收据的
+    # 只有 active 卡（`_session_cards` 的唯一口径）：撤回的（draft）与归档的都在此掉出。
+    allowed_ids = {int(c["id"]) for c in _session_cards(conn, session_id)}
     kept: list[dict] = []
     for item in raw_items if isinstance(raw_items, list) else []:
         if not isinstance(item, dict):

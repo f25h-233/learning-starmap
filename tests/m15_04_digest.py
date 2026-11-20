@@ -344,5 +344,55 @@ resp = client.post(f"/api/sessions/{empty_sid}/digest")
 harness.check("空场 200", resp.status_code == 200, resp.text[:300])
 harness.check("空场 items = 0", resp.json().get("items") == [], str(resp.json())[:200])
 
+print("⑪ 全 draft 的会话：空收据是明确状态，且绝不白花一次模型调用")
+# 真实库 session 11 抓到的缺陷（不是审查臆测）：_session_cards 放行 active+draft，
+# generate 把 17 张历史 draft 全送给模型并落库，而 get() 又回头看 status=='active'
+# 全部过滤掉 → 页面显示「本场还没有卡」，一次 LLM 调用白花。两种读法必须同口径。
+draft_only_sid = store.create_session(conn, mid, title="全草稿场")
+draft_only_ids = [
+    store.insert_card(
+        conn,
+        {
+            "subject_id": mid,
+            "session_id": draft_only_sid,
+            "card_type": "move",
+            "title": f"草稿卡{i}",
+            "short_title": f"草稿{i}",
+            "status": "draft",  # 显式 draft：存疑/撤回，还没被收下
+        },
+    )
+    for i in range(3)
+]
+conn.commit()
+# mock 故意只引用 draft 卡：只要 generate 真把卡发给模型，items 就非空、llm_call 就多一行。
+harness.set_mock_response(
+    settings,
+    "digest",
+    json.dumps(
+        {"themes": [{"name": "不该出现的主题", "takeaway": "", "card_ids": [draft_only_ids[0]]}]},
+        ensure_ascii=False,
+    ),
+)
+calls_before = db.scalar(conn, "SELECT COUNT(*) FROM llm_call", (), 0)
+empty_result = digest.generate(conn, settings, draft_only_sid)
+calls_after = db.scalar(conn, "SELECT COUNT(*) FROM llm_call", (), 0)
+harness.check("全草稿场 generate 返回空 items", empty_result["items"] == [], json.dumps(empty_result, ensure_ascii=False))
+harness.check(
+    "全草稿场没调模型（llm_call 无新增）",
+    calls_after == calls_before,
+    f"{calls_before} -> {calls_after}",
+)
+stored_empty = digest.get(conn, draft_only_sid)
+harness.check(
+    "get() 同样是空收据（与 generate 同口径）",
+    stored_empty is not None and stored_empty["items"] == [],
+    json.dumps(stored_empty, ensure_ascii=False),
+)
+harness.check(
+    "空收据是明确状态（session_digest 有一行）",
+    db.scalar(conn, "SELECT COUNT(*) FROM session_digest WHERE session_id = ?", (draft_only_sid,), 0) == 1,
+    "没有落库行 = 页面分不清「没生成」和「没有卡」",
+)
+
 conn.close()
 raise SystemExit(harness.finish("M1.5-T4 本场收据"))
