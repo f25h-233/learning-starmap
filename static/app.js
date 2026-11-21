@@ -602,9 +602,16 @@ async function buildDigest(sessionId) {
   try {
     const data = await postJSON('/api/sessions/' + sessionId + '/digest', {});
     const box = document.getElementById('session-digest');
-    if (box && data.items) {
+    const items = data.items || [];
+    if (box) {
       box.innerHTML = '';
-      data.items.slice(0, 4).forEach((item) => {
+      if (!items.length) {
+        const note = document.createElement('p');
+        note.className = 'muted small';
+        note.textContent = '这场还没有已收下的卡，收不了尾。';
+        box.appendChild(note);
+      }
+      items.slice(0, 4).forEach((item) => {
         const line = document.createElement('div');
         line.className = 'digest-line';
         const name = document.createElement('span');
@@ -617,7 +624,15 @@ async function buildDigest(sessionId) {
         box.appendChild(line);
       });
     }
-    setHint(data.status === 'fallback' ? '收好了（按知识点分组）' : '收好了');
+    // 三态必须分开说：空场 / 兜底 / 真成功。以前一律「收好了」= 把失败说成成功。
+    if (!items.length) {
+      setHint('这场还没有已收下的卡，收不了尾', true);
+    } else if (data.status === 'fallback') {
+      setHint('收据没生成出来：模型没给出可用结果，已按知识点分组兜底'
+        + (data.fallback_reason ? '（' + data.fallback_reason + '）' : ''), true);
+    } else {
+      setHint('收好了');
+    }
   } catch (err) {
     setHint('收据失败：' + err.message, true);
   }

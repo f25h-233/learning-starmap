@@ -299,6 +299,7 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
                 session_cards=session_active,
                 just_accepted=just_accepted,
                 digest_preview=digest_svc.preview(conn, session_id),
+                digest_status=digest_svc.status_of(conn, session_id),
             ),
         )
 

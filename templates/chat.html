@@ -133,6 +133,7 @@
   <aside class="rightbar">
     <h3 class="drafts-head">
       本场 <span class="chip ghost">收据</span>
+        {% if digest_status == 'fallback' %}<span class="chip warn" title="模型没给出可用结果，这版收据是按知识点分组兜底">兜底</span>{% endif %}
       <button class="linklike" onclick="buildDigest({{ session.id }})">收个尾</button>
       {% if digest_preview %}<a class="linklike" href="/session/{{ session.id }}/digest">展开</a>{% endif %}
       <button class="icon-btn mobile-drawer-close" id="draft-drawer-close" aria-label="关闭本场线索">×</button>

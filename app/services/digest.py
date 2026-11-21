@@ -217,9 +217,16 @@ def generate(conn, settings: Settings, session_id: int) -> dict:
         raise ValueError(f"会话不存在：{session_id}")
     subject_id = session.get("subject_id")
     cards = _session_cards(conn, session_id)
+    fallback_reason: str | None = None
     if not cards:
         _save(conn, session_id, subject_id, [], "ok", None)
-        return {"status": "ok", "items": [], "model": None, "session_id": session_id}
+        return {
+            "status": "ok",
+            "items": [],
+            "model": None,
+            "session_id": session_id,
+            "fallback_reason": fallback_reason,
+        }
 
     cards_by_id = {int(c["id"]): c for c in cards}
     subject = store.get_subject(conn, subject_id) if subject_id else None
@@ -247,7 +254,8 @@ def generate(conn, settings: Settings, session_id: int) -> dict:
         items = normalize_items(data.get("themes"), set(cards_by_id), cards_by_id)
         if not items:
             raise ValueError("归一化后没有任何主题")
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 —— 任何失败都退到确定性分组，但要把原因带出去
+        fallback_reason = f"{type(exc).__name__}: {exc}"[:300]
         items = fallback_items(conn, cards)
         status = "fallback"
         model = None
@@ -261,7 +269,13 @@ def generate(conn, settings: Settings, session_id: int) -> dict:
             themes_svc.sync_from_digest(conn, int(subject_id), items)
         except Exception as exc:  # noqa: BLE001 —— 星座同步失败不能毁掉收据
             print(f"[digest] 星座同步失败：{exc}", file=sys.stderr)
-    return {"status": status, "items": items, "model": model, "session_id": session_id}
+    return {
+        "status": status,
+        "items": items,
+        "model": model,
+        "session_id": session_id,
+        "fallback_reason": fallback_reason,
+    }
 
 
 def _save(conn, session_id: int, subject_id, items: list[dict], status: str, model: str | None) -> None:
@@ -358,6 +372,12 @@ def get(conn, session_id: int) -> dict | None:
         "created_at": row.get("created_at"),
         "updated_at": row.get("updated_at"),
     }
+
+
+def status_of(conn, session_id: int) -> str | None:
+    """本场收据的存库状态（'ok' / 'fallback' / None）。给页面做兜底角标用，比 get() 便宜。"""
+    row = store.one(conn, "SELECT status FROM session_digest WHERE session_id = ?", (session_id,))
+    return str(row["status"]) if row else None
 
 
 def preview(conn, session_id: int, limit: int = 4) -> list[dict]:
