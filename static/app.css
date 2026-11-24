@@ -181,6 +181,32 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
   cursor: pointer; line-height: 1; padding: 0; font-size: 12px;
 }
 
+
+.install-btn[hidden] { display: none; }
+
+.sidebar-foot .install-btn-foot {
+  display: block; width: 100%; margin-top: 8px; padding: 6px 10px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--surface);
+  color: var(--muted); font: inherit; font-size: 12px; cursor: pointer;
+  text-align: center;
+}
+.sidebar-foot .install-btn-foot:hover { color: var(--accent); border-color: var(--accent); }
+.sidebar-foot .install-btn-foot[hidden] { display: none; }
+
+.install-guide {
+  position: fixed; inset: 0; z-index: 80; display: flex;
+  align-items: center; justify-content: center;
+  padding: calc(24px + env(safe-area-inset-top)) 24px calc(24px + env(safe-area-inset-bottom));
+  background: rgba(15, 23, 42, .35);
+}
+.install-guide-card {
+  width: min(340px, 100%); background: var(--surface);
+  border-radius: 14px; padding: 18px 18px 14px; box-shadow: var(--shadow);
+}
+.install-guide-card h3 { margin: 0 0 8px; font-size: 16px; }
+.install-guide-card p { margin: 0 0 14px; color: var(--muted); font-size: 14px; line-height: 1.7; }
+.install-guide-card .btn { width: 100%; }
+
 .composer { border-top: 1px solid var(--line); padding: 10px 14px 8px; background: #fbfcfc; }
 .composer-row { display: flex; align-items: flex-end; gap: 8px; }
 .composer-row textarea {
@@ -626,3 +652,30 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
   .marker-bar input[type=text] { flex: 1 1 140px; min-width: 120px; font-size: 13px; }
   .marker-bar .btn { flex: 0 0 auto; }
 }
+
+/* ── 添加到桌面（PWA） ─────────────────────────────────── */
+/* .icon-btn 的 display 是作者样式，会盖掉浏览器默认的 [hidden]{display:none}，必须显式补。 */
+.install-btn[hidden] { display: none; }
+
+.sidebar-foot .install-btn-foot {
+  display: block; width: 100%; margin-top: 8px; padding: 6px 10px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--surface);
+  color: var(--muted); font: inherit; font-size: 12px; cursor: pointer;
+  text-align: center;
+}
+.sidebar-foot .install-btn-foot:hover { color: var(--accent); border-color: var(--accent); }
+.sidebar-foot .install-btn-foot[hidden] { display: none; }
+
+.install-guide {
+  position: fixed; inset: 0; z-index: 80; display: flex;
+  align-items: center; justify-content: center;
+  padding: calc(24px + env(safe-area-inset-top)) 24px calc(24px + env(safe-area-inset-bottom));
+  background: rgba(15, 23, 42, .35);
+}
+.install-guide-card {
+  width: min(340px, 100%); background: var(--surface);
+  border-radius: 14px; padding: 18px 18px 14px; box-shadow: var(--shadow);
+}
+.install-guide-card h3 { margin: 0 0 8px; font-size: 16px; }
+.install-guide-card p { margin: 0 0 14px; color: var(--muted); font-size: 14px; line-height: 1.7; }
+.install-guide-card .btn { width: 100%; }

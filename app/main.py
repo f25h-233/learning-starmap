@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
@@ -238,6 +238,46 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
     # ═══════════════════════════════════════════════════════════════
     # 页面
     # ═══════════════════════════════════════════════════════════════
+
+    # ── 添加到桌面（PWA）：应用清单与 Service Worker ──────────────
+    # sw.js 必须挂在根路径（从 /static/sw.js 提供的话 scope 只有 /static/），
+    # 所以单独一条路由把它送到浏览器；no-cache 保证改了之后手机上拿得到新版。
+
+    @app.get("/manifest.webmanifest", include_in_schema=False)
+    def pwa_manifest():
+        return JSONResponse(
+            {
+                "id": "/",
+                "name": "学习星图",
+                "short_name": "学习星图",
+                "description": "本机学习工具：宏观知识树 + 从聊天里长出来的元知识卡",
+                "lang": "zh-CN",
+                "start_url": "/chat",
+                "scope": "/",
+                "display": "standalone",
+                "background_color": "#f4f6f7",
+                "theme_color": "#0f766e",
+                "icons": [
+                    {"src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png"},
+                    {"src": "/static/icons/icon-512.png", "sizes": "512x512", "type": "image/png"},
+                    {
+                        "src": "/static/icons/icon-maskable-512.png",
+                        "sizes": "512x512",
+                        "type": "image/png",
+                        "purpose": "maskable",
+                    },
+                ],
+            },
+            media_type="application/manifest+json",
+        )
+
+    @app.get("/sw.js", include_in_schema=False)
+    def service_worker():
+        return FileResponse(
+            ROOT / "static" / "sw.js",
+            media_type="text/javascript",
+            headers={"Cache-Control": "no-cache"},
+        )
 
     @app.get("/", include_in_schema=False)
     def index():

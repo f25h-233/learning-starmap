@@ -3,12 +3,13 @@
 """一键启动学习星图：检测旧进程 → 只杀本项目进程 → 起服务 → 等健康 → 开浏览器。
 
 为什么不用 `taskkill /IM node.exe`：本机会误杀 claude-mem 的 hook 进程。
-这里只按端口找到 PID，核对命令行含本项目 `run.py`，再 `taskkill /PID`。
+这里只按端口找到 PID，核对它是本项目的 `run.py`（命令行带项目路径，或进程链上有项目内的解释器），再 `taskkill /PID`。
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import subprocess
 import sys
@@ -52,32 +53,71 @@ def listener_pids(port: int) -> list[int]:
     return pids
 
 
-def command_line(pid: int) -> str:
+def process_info(pid: int) -> dict:
+    """一个进程的 CommandLine / ExecutablePath / ParentProcessId；拿不到就返回空字典。"""
     try:
         out = subprocess.run(
             [
                 "powershell",
                 "-NoProfile",
                 "-Command",
-                f"(Get-CimInstance Win32_Process -Filter 'ProcessId = {pid}').CommandLine",
+                f"Get-CimInstance Win32_Process -Filter 'ProcessId = {pid}' | "
+                "Select-Object ProcessId,ParentProcessId,CommandLine,ExecutablePath | "
+                "ConvertTo-Json -Compress",
             ],
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
             timeout=15,
-        ).stdout
-        return out.strip()
+        ).stdout.strip()
+        if not out:
+            return {}
+        data = json.loads(out)
+        if isinstance(data, list):
+            data = data[0] if data else {}
+        return data if isinstance(data, dict) else {}
     except Exception:
-        return ""
+        return {}
 
 
-def is_ours(cmd: str) -> bool:
-    if not cmd:
+def process_chain(pid: int, depth: int = 4) -> list[dict]:
+    """沿父进程链往上收集。Windows 上 venv 的 python.exe 只是转发器：
+    监听端口的常常是 venv 外的基座解释器，项目路径只出现在父进程身上。"""
+    chain: list[dict] = []
+    current = pid
+    for _ in range(depth):
+        info = process_info(current)
+        if not info:
+            break
+        info["ProcessId"] = int(info.get("ProcessId") or current)
+        chain.append(info)
+        parent = int(info.get("ParentProcessId") or 0)
+        if parent <= 4 or parent == current:
+            break
+        current = parent
+    return chain
+
+
+def is_ours(cmd: str, chain: list[dict] | None = None) -> bool:
+    """端口占用者是不是本项目的 run.py。
+
+    两条证据任一成立即可：
+      1. 命令行里直接带着项目路径（bat/一键启动用绝对路径时走这条）；
+      2. 命令行像 run.py 入口 + 进程链上有项目内的解释器（bat 用相对路径时走这条）。
+    其余一律拒绝 —— 宁可让用户手动处理，也不误杀。
+    """
+    norm = (cmd or "").replace("/", "\\").lower()
+    if "run.py" not in norm and "app.main" not in norm:
         return False
-    norm = cmd.replace("/", "\\").lower()
     root = str(ROOT).replace("/", "\\").lower()
-    return ("run.py" in norm or "app.main" in norm) and ("learning-starmap" in norm or root in norm)
+    if "learning-starmap" in norm or root in norm:
+        return True
+    for info in chain or ():
+        exe = str(info.get("ExecutablePath") or "").replace("/", "\\").lower()
+        if exe == root or exe.startswith(root + "\\"):
+            return True
+    return False
 
 
 def kill(pid: int) -> bool:
@@ -124,9 +164,10 @@ def main() -> int:
     pids = listener_pids(port)
     if pids:
         for pid in pids:
-            cmd = command_line(pid)
+            chain = process_chain(pid)
+            cmd = str(chain[0].get("CommandLine") or "") if chain else ""
             print(f"端口 {port} 被 PID {pid} 占用：{cmd or '（拿不到命令行）'}")
-            if not is_ours(cmd):
+            if not is_ours(cmd, chain):
                 print("这不是本项目的 run.py / app.main 进程，拒绝杀它。请手动处理端口占用。")
                 return 2
             if args.dry_run:
@@ -148,7 +189,7 @@ def main() -> int:
 
     python = sys.executable
     print(f"启动：{python} run.py")
-    proc = subprocess.Popen([python, "run.py"], cwd=str(ROOT))
+    proc = subprocess.Popen([python, str(ROOT / "run.py")], cwd=str(ROOT))
 
     deadline = time.time() + 30
     browser_opened = False

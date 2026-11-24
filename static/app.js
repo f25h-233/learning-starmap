@@ -1159,3 +1159,95 @@ function setupMarker(sessionId) {
     if (event.key === 'Escape' && active) exit();
   });
 }
+
+// ── 添加到桌面（PWA） ───────────────────────────────────
+// Android/Chrome：浏览器抛出 beforeinstallprompt，按钮点一下弹原生安装框。
+// iOS Safari / 华为浏览器：没有这个事件，按钮改成「菜单里找添加到主屏幕」的图文提示。
+// 已经以应用形态打开（standalone）就不显示按钮。STARMAP_INSTALL_READY 供冒烟脚本判断走哪条路。
+let deferredInstallPrompt = null;
+window.STARMAP_INSTALL_READY = false;
+
+function isStandaloneMode() {
+  return window.matchMedia('(display-mode: standalone)').matches ||
+    window.navigator.standalone === true;
+}
+
+function isMobileClient() {
+  const ua = navigator.userAgent || '';
+  if (/android|iphone|ipad|ipod|mobile/i.test(ua)) return true;
+  // iPadOS 13+ 装成 Mac：用触点数区分
+  return navigator.maxTouchPoints > 1 && /mac/i.test(ua);
+}
+
+function setInstallButtons(show) {
+  document.querySelectorAll('.install-btn').forEach((btn) => {
+    btn.hidden = !show;
+  });
+}
+
+function showInstallGuide() {
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) ||
+    (navigator.maxTouchPoints > 1 && /mac/i.test(navigator.userAgent));
+  let text;
+  if (ios) {
+    text = '点 Safari 底部的「分享」按钮，往下翻，选「添加到主屏幕」。';
+  } else if (window.isSecureContext === false) {
+    text = '这个地址不是 HTTPS，浏览器多半不给装。换成 Tailscale 的 https 地址打开，再点这里。';
+  } else {
+    text = '打开浏览器菜单，找「添加到主屏幕」或「安装应用」。';
+  }
+  const overlay = document.createElement('div');
+  overlay.className = 'install-guide';
+  overlay.innerHTML =
+    '<div class="install-guide-card" role="dialog" aria-modal="true" aria-label="添加到桌面">' +
+    '<h3>把这个页面带到桌面</h3>' +
+    '<p>' + text + '装好后从桌面图标打开，就是全屏的应用样子。</p>' +
+    '<button type="button" class="btn btn-small primary" data-close>知道了</button>' +
+    '</div>';
+  const close = () => overlay.remove();
+  overlay.addEventListener('click', (event) => {
+    if (event.target === overlay || event.target.hasAttribute('data-close')) close();
+  });
+  document.body.appendChild(overlay);
+}
+
+async function triggerInstall() {
+  if (deferredInstallPrompt) {
+    deferredInstallPrompt.prompt();
+    const choice = await deferredInstallPrompt.userChoice.catch(() => null);
+    deferredInstallPrompt = null;
+    window.STARMAP_INSTALL_READY = false;
+    if (choice && choice.outcome === 'accepted') setInstallButtons(false);
+    return;
+  }
+  showInstallGuide();
+}
+
+window.addEventListener('beforeinstallprompt', (event) => {
+  event.preventDefault();
+  deferredInstallPrompt = event;
+  window.STARMAP_INSTALL_READY = true;
+  setInstallButtons(true);
+});
+
+window.addEventListener('appinstalled', () => {
+  deferredInstallPrompt = null;
+  window.STARMAP_INSTALL_READY = false;
+  setInstallButtons(false);
+});
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {
+      // 拿不到 SW（比如用局域网 http 打开）就安静退化：按钮还能点，会给出图文提示。
+    });
+  });
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  if (isStandaloneMode()) return;
+  if (isMobileClient()) setInstallButtons(true);
+  document.querySelectorAll('.install-btn').forEach((btn) => {
+    btn.addEventListener('click', triggerInstall);
+  });
+});
