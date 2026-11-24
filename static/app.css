@@ -8,6 +8,11 @@
   --accent-soft: #e3f1ef;
   --warn: #b45309;
   --warn-soft: #fdf0dc;
+  /* 「自己悟的」金色：跟主题青绿区分开，但别做成高饱和的奖章色 */
+  --gold: #b8860b;
+  --gold-ink: #7a5c07;
+  --gold-soft: #fdf6e0;
+  --gold-ring: #e8d9a8;
   --radius: 10px;
   --shadow: 0 1px 2px rgba(20, 30, 40, .06), 0 4px 14px rgba(20, 30, 40, .04);
 }
@@ -170,7 +175,7 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
 /* 输入框上方的缩略图 */
 .composer-thumbs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
 .composer-thumbs:empty { display: none; }
-.thumb { position: relative; }
+.thumb { position: relative; width: 72px; height: 72px; }
 .thumb img {
   width: 72px; height: 72px; object-fit: cover;
   border-radius: 8px; border: 1px solid var(--line); display: block;
@@ -180,32 +185,53 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
   border-radius: 50%; border: 1px solid var(--line); background: var(--surface);
   cursor: pointer; line-height: 1; padding: 0; font-size: 12px;
 }
-
-
-.install-btn[hidden] { display: none; }
-
-.sidebar-foot .install-btn-foot {
-  display: block; width: 100%; margin-top: 8px; padding: 6px 10px;
-  border: 1px solid var(--line); border-radius: 8px; background: var(--surface);
-  color: var(--muted); font: inherit; font-size: 12px; cursor: pointer;
-  text-align: center;
+/* 上传中：环形进度条盖在缩略图上。--p 是 0..1 的进度，由 JS 只改这一个变量。 */
+.thumb-ring {
+  position: absolute; inset: 0;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 8px; background: rgba(15, 23, 32, .38);
+  --p: 0;
 }
-.sidebar-foot .install-btn-foot:hover { color: var(--accent); border-color: var(--accent); }
-.sidebar-foot .install-btn-foot[hidden] { display: none; }
+.thumb-ring::before {
+  content: '';
+  position: absolute; width: 38px; height: 38px; border-radius: 50%;
+  background: conic-gradient(rgba(255, 255, 255, .95) calc(var(--p) * 1turn), rgba(255, 255, 255, .22) 0);
+  -webkit-mask: radial-gradient(circle, transparent 54%, #000 56%);
+  mask: radial-gradient(circle, transparent 54%, #000 56%);
+}
+.thumb-pct {
+  position: relative; z-index: 1;
+  color: #fff; font-size: 11px; font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, .5);
+}
+.thumb-done .thumb-ok {
+  position: absolute; left: 4px; bottom: 4px;
+  width: 18px; height: 18px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--accent); color: #fff; font-size: 11px; line-height: 1;
+}
+.thumb-failed img { opacity: .55; }
+/* 选择器要写成 .thumb button.thumb-retry：上面那条 .thumb button 是 (0,1,1)，
+   只写 .thumb-retry (0,1,0) 会被它按住，重试按钮会跑到右上角跟 × 叠在一起。 */
+.thumb button.thumb-retry {
+  top: 50%; right: 50%; transform: translate(50%, -50%);
+  width: 30px; height: 30px; border-radius: 50%;
+  border: 1px solid #fff; background: rgba(180, 83, 9, .92); color: #fff;
+  font-size: 16px; line-height: 1; cursor: pointer; padding: 0;
+}
+#send-btn.uploading { opacity: .6; }
 
-.install-guide {
-  position: fixed; inset: 0; z-index: 80; display: flex;
-  align-items: center; justify-content: center;
-  padding: calc(24px + env(safe-area-inset-top)) 24px calc(24px + env(safe-area-inset-bottom));
-  background: rgba(15, 23, 42, .35);
+/* 「自己悟的」卡：金色边。不是装饰——用户要求自己的发现必须一眼能认出来。 */
+.draft-card.is-self {
+  border-left-color: var(--gold);
+  background: var(--gold-soft);
 }
-.install-guide-card {
-  width: min(340px, 100%); background: var(--surface);
-  border-radius: 14px; padding: 18px 18px 14px; box-shadow: var(--shadow);
+.card-item.is-self { border-color: var(--gold); }
+.chip.self {
+  background: var(--gold-soft); color: var(--gold-ink);
+  border: 1px solid var(--gold-ring);
 }
-.install-guide-card h3 { margin: 0 0 8px; font-size: 16px; }
-.install-guide-card p { margin: 0 0 14px; color: var(--muted); font-size: 14px; line-height: 1.7; }
-.install-guide-card .btn { width: 100%; }
 
 .composer { border-top: 1px solid var(--line); padding: 10px 14px 8px; background: #fbfcfc; }
 .composer-row { display: flex; align-items: flex-end; gap: 8px; }
@@ -291,9 +317,18 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
   display: inline-block; padding: 1px 8px; border-radius: 999px;
   background: #eef2f4; color: var(--muted); font-size: 12px; margin-right: 4px;
 }
-.chip.self { background: var(--accent-soft); color: var(--accent); }
 .chip.warn { background: var(--warn-soft); color: var(--warn); }
 .chip.ghost { background: transparent; border: 1px solid var(--line); }
+
+/* 来源原话：他自己说的那句最值钱，用金色左边线标出来 */
+.source-quote {
+  margin: 8px 0 4px; padding: 8px 12px;
+  border-left: 3px solid var(--line); background: #f7f9fa;
+  border-radius: 0 8px 8px 0; font-size: 14px; color: var(--text);
+}
+.source-quote.is-self { border-left-color: var(--gold); background: var(--gold-soft); }
+.source-quote b { display: inline-block; margin-right: 8px; color: var(--muted); font-weight: 600; }
+.source-quote.is-self b { color: var(--gold-ink); }
 
 .badge {
   display: inline-block; min-width: 20px; text-align: center;
@@ -450,6 +485,33 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
 }
 .icon-btn:hover { color: var(--text); background: #f0f3f5; }
 .icon-btn.active { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+
+/* ── 添加到桌面（PWA） ─────────────────────────────────── */
+/* .icon-btn 的 display 是作者样式，会盖掉浏览器默认的 [hidden]{display:none}，必须显式补。 */
+.install-btn[hidden] { display: none; }
+
+.sidebar-foot .install-btn-foot {
+  display: block; width: 100%; margin-top: 8px; padding: 6px 10px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--surface);
+  color: var(--muted); font: inherit; font-size: 12px; cursor: pointer;
+  text-align: center;
+}
+.sidebar-foot .install-btn-foot:hover { color: var(--accent); border-color: var(--accent); }
+.sidebar-foot .install-btn-foot[hidden] { display: none; }
+
+.install-guide {
+  position: fixed; inset: 0; z-index: 80; display: flex;
+  align-items: center; justify-content: center;
+  padding: calc(24px + env(safe-area-inset-top)) 24px calc(24px + env(safe-area-inset-bottom));
+  background: rgba(15, 23, 42, .35);
+}
+.install-guide-card {
+  width: min(340px, 100%); background: var(--surface);
+  border-radius: 14px; padding: 18px 18px 14px; box-shadow: var(--shadow);
+}
+.install-guide-card h3 { margin: 0 0 8px; font-size: 16px; }
+.install-guide-card p { margin: 0 0 14px; color: var(--muted); font-size: 14px; line-height: 1.7; }
+.install-guide-card .btn { width: 100%; }
 
 /* ── 收据 / 星座（M1.5-2 / M1.5-3） ─────────────────────
    收据页是「先看难点再翻补给」，星座页是「主题列表 + 孤儿桶」。
@@ -652,30 +714,3 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
   .marker-bar input[type=text] { flex: 1 1 140px; min-width: 120px; font-size: 13px; }
   .marker-bar .btn { flex: 0 0 auto; }
 }
-
-/* ── 添加到桌面（PWA） ─────────────────────────────────── */
-/* .icon-btn 的 display 是作者样式，会盖掉浏览器默认的 [hidden]{display:none}，必须显式补。 */
-.install-btn[hidden] { display: none; }
-
-.sidebar-foot .install-btn-foot {
-  display: block; width: 100%; margin-top: 8px; padding: 6px 10px;
-  border: 1px solid var(--line); border-radius: 8px; background: var(--surface);
-  color: var(--muted); font: inherit; font-size: 12px; cursor: pointer;
-  text-align: center;
-}
-.sidebar-foot .install-btn-foot:hover { color: var(--accent); border-color: var(--accent); }
-.sidebar-foot .install-btn-foot[hidden] { display: none; }
-
-.install-guide {
-  position: fixed; inset: 0; z-index: 80; display: flex;
-  align-items: center; justify-content: center;
-  padding: calc(24px + env(safe-area-inset-top)) 24px calc(24px + env(safe-area-inset-bottom));
-  background: rgba(15, 23, 42, .35);
-}
-.install-guide-card {
-  width: min(340px, 100%); background: var(--surface);
-  border-radius: 14px; padding: 18px 18px 14px; box-shadow: var(--shadow);
-}
-.install-guide-card h3 { margin: 0 0 8px; font-size: 16px; }
-.install-guide-card p { margin: 0 0 14px; color: var(--muted); font-size: 14px; line-height: 1.7; }
-.install-guide-card .btn { width: 100%; }

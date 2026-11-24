@@ -115,7 +115,7 @@ harness.check("卡库显示短句柄", "辅助函数先验端点" in cards_html)
 
 print("⑤ 迁移版本")
 version_max = db.scalar(conn, "SELECT MAX(version) FROM schema_version", (), 0)
-harness.check("schema_version 到 7", version_max == 7, str(version_max))
+harness.check("schema_version 到 8", version_max == 8, str(version_max))
 
 conn.close()
 

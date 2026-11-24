@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from datetime import datetime, timezone
 from typing import Any, Iterable
 
@@ -63,6 +64,33 @@ MANUAL_NOTE = (
 )
 VALID_SIGNALS = {"error_corrected", "stuck_then_solved", "self_derived", "transferable", "context_only"}
 
+# ── 「自己悟的」：学生明确表示这是自己想出来的 ────────────────────────
+# 用户反馈过：他在会话里特意强调「我自己发现了这一点」，抽卡却以「已有卡覆盖」
+# 为由把它丢了。这里做两件事：① 把这些原话直接写进提示词，要求必须成卡；
+# ② 模型仍然没给 self 卡时，用单独一次自悟抽卡兜底（每轮最多一张）。
+SELF_CLAIM_MARKERS = (
+    "自己发现",
+    "我自己想到",
+    "自己想到",
+    "我自己推",
+    "自己推出来",
+    "我注意到",
+    "我想到",
+    "我悟",
+    "自己悟",
+    "自己看出来",
+    "我自己总结",
+    "我总结出",
+)
+
+# 短句柄里禁止出现的抽象动词：出现了说明它没写「具体做什么」，
+# 不如退回完整 claim（列表会显示 title），也不要生造一个读不懂的标签。
+BANNED_SHORT_TITLE_WORDS = (
+    "分拣", "处理", "分析", "理解", "掌握", "运用", "注意", "技巧", "方法", "思路", "原则", "要点",
+)
+SHORT_TITLE_MAX = 16
+
+
 
 def get_tier(conn) -> str:
     tier = (store.get_config(conn, "card_tier", DEFAULT_TIER) or DEFAULT_TIER).strip()
@@ -104,8 +132,64 @@ def _similarity(a: str, b: str) -> float:
     return len(left & right) / len(left | right)
 
 
+# ── 短句柄清洗 ────────────────────────────────────────────────────────
+
+
+def clean_short_title(value: object) -> str | None:
+    """短句柄要么是一个能扫的「具体动作 + 对象」，要么就不要。
+
+    用户反馈过「分拣定理条件」这种标题读不懂、指导作用被削弱。这里不去猜该怎么改，
+    只做确定性的拒绝：抽象动词 / 生造词 / 太短没对象 / 太长成一整句 → 退回 None，
+    UI 会显示完整 title（它一定看得懂）。
+    """
+    text = clean_text(value, 40).strip(" ·。，,;；")
+    if not text:
+        return None
+    if len(text) < 3 or len(text) > SHORT_TITLE_MAX:
+        return None
+    if any(word in text for word in BANNED_SHORT_TITLE_WORDS):
+        return None
+    # 以「的」结尾之类的半截话，扫描时读不出对象
+    if text.endswith(("的", "地", "得", "之")):
+        return None
+    return text
+
+
+def _self_claims(transcript: str) -> list[str]:
+    """找出学生明确说「这是我自己发现的」的那些行，原样喂给提示词。"""
+    found: list[str] = []
+    for line in (transcript or "").splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("[学生]"):
+            continue
+        if any(marker in stripped for marker in SELF_CLAIM_MARKERS):
+            found.append(stripped[:300])
+    return found[:4]
+
+
+def _self_note(transcript: str) -> str:
+    claims = _self_claims(transcript)
+    if not claims:
+        return ""
+    lines = "\n".join(f"  - {c}" for c in claims)
+    return (
+        "【本轮学生明确强调过：下面这些是他自己发现的】\n"
+        f"{lines}\n"
+        "这些内容**必须至少抽出一张卡**，`source_kind = \"self\"`、`signal = \"self_derived\"`，"
+        "`source_role = \"student\"`，并在 `source_quote` 里逐字引用他说的那句。\n"
+        "即使卡库里已有相近的卡，也要写——它至少是他亲手总结出来的一次；"
+        "在 `value_reason` 里说清它比旧卡多了什么，或者为什么值得作为「自己悟的」单独留一张。\n"
+        "只有这些句子确实不包含任何可操作内容（纯感叹、纯复述）时，才在 `reason` 里说明并跳过。"
+    )
+
+
 def _is_duplicate(conn, subject_id: int, card: dict) -> bool:
-    """同一学科里已经有很像的卡就不再加——重复卡比没卡更烦人。"""
+    """同一学科里已经有很像的卡就不再加——重复卡比没卡更烦人。
+
+    但学生自己悟的卡不参与去重：那是他的原话，删掉比留一张重复卡更伤。
+    """
+    if str(card.get("source_kind") or "") == "self":
+        return False
     existing = store.rows(
         conn,
         "SELECT title, trigger_text FROM card WHERE subject_id = ? AND status IN ('active','draft') LIMIT 500",
@@ -117,6 +201,7 @@ def _is_duplicate(conn, subject_id: int, card: dict) -> bool:
         if _similarity(card.get("trigger_text", "") or "", row.get("trigger_text") or "") >= 0.72:
             return True
     return False
+
 
 MAX_TRANSCRIPT_CHARS = 12_000
 ALLOWED_TAGS = ("基础", "易错", "进阶")
@@ -223,6 +308,13 @@ def sanitize_card(raw: dict) -> dict | None:
     if not title:
         return None
 
+    short_title = clean_short_title(raw.get("short_title"))
+    source_kind = "self" if str(raw.get("source_kind")).lower() == "self" else "borrowed"
+    source_role = str(raw.get("source_role") or "").strip().lower()
+    if source_role not in ("student", "teacher"):
+        source_role = "student" if source_kind == "self" else "teacher"
+    source_quote = clean_text(raw.get("source_quote"), 200) or None
+
     if card_type == "move":
         trigger = clean_text(raw.get("trigger") or raw.get("trigger_text"), 500)
         action = clean_text(raw.get("action"), 1000)
@@ -231,7 +323,7 @@ def sanitize_card(raw: dict) -> dict | None:
         return {
             "card_type": "move",
             "title": title,
-            "short_title": clean_text(raw.get("short_title"), 12) or None,
+            "short_title": short_title,
             "trigger_text": trigger,
             "action": action,
             "product": clean_text(raw.get("product"), 800) or None,
@@ -240,7 +332,9 @@ def sanitize_card(raw: dict) -> dict | None:
             "forces": clean_text(raw.get("forces"), 800) or None,
             "resulting_context": clean_text(raw.get("resulting_context"), 800) or None,
             "tags": _pick_tags(raw.get("tags")),
-            "source_kind": "self" if str(raw.get("source_kind")).lower() == "self" else "borrowed",
+            "source_kind": source_kind,
+            "source_quote": source_quote,
+            "source_role": source_role,
             "node_slug": clean_text(raw.get("node_slug"), 120) or None,
             "related_node_slugs": [
                 clean_text(s, 120) for s in (raw.get("related_node_slugs") or []) if clean_text(s, 120)
@@ -255,13 +349,17 @@ def sanitize_card(raw: dict) -> dict | None:
     return {
         "card_type": "understand",
         "title": title,
+        # 理解卡以前整条丢掉 short_title：列表里只有招式卡有句柄，理解卡永远显示整句。
+        "short_title": short_title,
         "intuition": intuition or None,
         "lineage": lineage or None,
         "boundary": boundary or None,
         "forces": clean_text(raw.get("forces"), 800) or None,
         "resulting_context": clean_text(raw.get("resulting_context"), 800) or None,
         "tags": _pick_tags(raw.get("tags")),
-        "source_kind": "self" if str(raw.get("source_kind")).lower() == "self" else "borrowed",
+        "source_kind": source_kind,
+        "source_quote": source_quote,
+        "source_role": source_role,
         "node_slug": clean_text(raw.get("node_slug"), 120) or None,
         "related_node_slugs": [
             clean_text(s, 120) for s in (raw.get("related_node_slugs") or []) if clean_text(s, 120)
@@ -282,7 +380,14 @@ def extract_from_turn(
     skip_value_filter: bool = False,
     manual: bool = False,
     image_parts: list[dict] | None = None,
+    self_only: bool = False,
 ) -> dict:
+    """从一轮对话里抽卡。
+
+    `self_only=True` 走另一条窄通道：只找学生自己说出来的发现，不抽别的。
+    给「历史会话回填」用——已经抽过的老会话里，当年被丢掉的自悟不会再回来，
+    只能用这条通道单独捞一遍（`scripts/backfill_self_cards.py`）。
+    """
     session = store.get_session(conn, session_id)
     if session is None:
         raise ValueError(f"会话不存在：{session_id}")
@@ -298,15 +403,42 @@ def extract_from_turn(
 
     catalog = _node_catalog(conn, settings, subject_id, transcript)
     tier = get_tier(conn)
-    existing = store.existing_card_titles(conn, int(subject_id), limit=40)
+    existing = store.existing_card_briefs(conn, int(subject_id), limit=40)
+
+    if self_only:
+        inbox_id = store.inbox_node(conn, int(subject_id))
+        anchor_id = turn[-1]["id"] if turn else None
+        rescued = _extract_self_discovery(
+            conn,
+            settings,
+            subject_id=int(subject_id),
+            session_id=session_id,
+            transcript=transcript,
+            anchor_id=anchor_id,
+            problem_id=None,
+            inbox_id=inbox_id,
+            node_list=_format_catalog(catalog),
+            existing=existing,
+            subject_name=subject["name"] if subject else "",
+        )
+        return {
+            "worth_recording": bool(rescued),
+            "reason": clean_text((rescued[0]["title"] if rescued else "没找到他自己的发现"), 200),
+            "cards": rescued,
+            "tier": tier,
+            "self_rescued": len(rescued),
+            "self_only": True,
+        }
+
     prompt = prompts.render(
         "card_extract",
         subject_name=subject["name"] if subject else "",
         node_list=_format_catalog(catalog),
         transcript=transcript,
         tier_note=TIERS[tier]["note"],
+        self_note=_self_note(transcript),
         manual_note=MANUAL_NOTE if manual else "",
-        existing_cards=chr(10).join(f"- {t}" for t in existing) if existing else "（还没有卡）",
+        existing_cards=_format_existing(existing),
     )
 
     content: Any = prompt
@@ -318,7 +450,9 @@ def extract_from_turn(
         [{"role": "user", "content": content}],
         settings,
         validate=_validate,
-        max_tokens=4000,
+        # 8000 不是「想要更长的卡」：推理模型的思考额度也从这里扣，4000 会被思考吃光、
+        # 回来一个空字符串（实测 2026-11-24 连挂两次）。提示词变长后尤其明显。
+        max_tokens=8000,
         temperature=0.2,
         conn=conn,
         session_id=session_id,
@@ -359,8 +493,87 @@ def extract_from_turn(
             },
         )
 
+    created, skipped_signal, skipped_duplicate = _persist_cards(
+        conn,
+        settings,
+        subject_id=int(subject_id),
+        session_id=session_id,
+        anchor_id=anchor_id,
+        problem_id=problem_id,
+        model=result.model,
+        raw_cards=raw_cards,
+        tier_cfg=TIERS[tier],
+        skip_value_filter=skip_value_filter,
+        inbox_id=inbox_id,
+    )
+
+    # 「自己悟的」兜底：学生明确强调过，但常规抽卡一张 self 卡都没给。
+    # 这不是可选项——用户反馈过他的原话被「与已有卡重复」丢掉，那是产品级错误。
+    self_missing = bool(_self_claims(transcript)) and not any(
+        c.get("source_kind") == "self" for c in created
+    )
+    self_rescued = 0
+    if self_missing and not manual:
+        rescue = _extract_self_discovery(
+            conn,
+            settings,
+            subject_id=int(subject_id),
+            session_id=session_id,
+            transcript=transcript,
+            anchor_id=anchor_id,
+            problem_id=problem_id,
+            inbox_id=inbox_id,
+            node_list=_format_catalog(catalog),
+            existing=existing,
+            subject_name=subject["name"] if subject else "",
+        )
+        if rescue:
+            self_rescued = len(rescue)
+            created.extend(rescue)
+
+    return {
+        "worth_recording": worth,
+        "reason": clean_text(data.get("reason"), 500),
+        "problem_id": problem_id,
+        "cards": created,
+        "tier": tier,
+        "skipped_signal": skipped_signal,
+        "skipped_duplicate": skipped_duplicate,
+        "self_rescued": self_rescued,
+        "model": result.model,
+    }
+
+
+def _format_existing(briefs: list[dict]) -> str:
+    """已有卡清单：标题不够，模型判「重复」时看不到旧卡讲的是哪一层。"""
+    if not briefs:
+        return "（还没有卡）"
+    lines = []
+    for row in briefs:
+        handle = row.get("short_title") or "（无句柄）"
+        lines.append(
+            f"- #{row.get('id')} [{handle}] {row.get('title')} "
+            f"| {row.get('signal') or '?'} | {row.get('source_kind') or '?'}"
+        )
+    return "\n".join(lines)
+
+
+def _persist_cards(
+    conn,
+    settings: Settings,
+    *,
+    subject_id: int,
+    session_id: int,
+    anchor_id: int | None,
+    problem_id: int | None,
+    model: str | None,
+    raw_cards: list,
+    tier_cfg: dict,
+    skip_value_filter: bool,
+    inbox_id: int,
+) -> tuple[list[dict], int, int]:
+    """把模型给的原始卡清洗、过滤、落库。抽卡主路与「自悟兜底」共用。"""
     created: list[dict] = []
-    tier_cfg = TIERS[tier]
     skipped_duplicate = 0
     skipped_signal = 0
 
@@ -380,7 +593,7 @@ def extract_from_turn(
         ):
             skipped_signal += 1
             continue
-        if _is_duplicate(conn, int(subject_id), card):
+        if _is_duplicate(conn, subject_id, card):
             skipped_duplicate += 1
             continue
         if len(created) >= tier_cfg["cap"]:
@@ -396,14 +609,14 @@ def extract_from_turn(
                 "session_id": session_id,
                 "message_id": anchor_id,
                 "problem_id": problem_id,
-                "model": result.model,
+                "model": model,
             }
         )
         card_id = store.insert_card(conn, card)
-        primary_node = _resolve_node(conn, int(subject_id), node_slug, inbox_id)
+        primary_node = _resolve_node(conn, subject_id, node_slug, inbox_id)
         store.link_card_node(conn, card_id, primary_node, role="primary", origin="ai")
         for slug in related_slugs:
-            rel = store.node_by_slug(conn, int(subject_id), slug)
+            rel = store.node_by_slug(conn, subject_id, slug)
             if rel is not None and int(rel["id"]) != primary_node:
                 store.link_card_node(conn, card_id, int(rel["id"]), role="related", origin="ai")
         # 会话是证据：留一条没有评分的「接触」记录（不更新 S/D）
@@ -426,23 +639,79 @@ def extract_from_turn(
             {
                 "id": card_id,
                 "title": card["title"],
+                "short_title": card.get("short_title"),
                 "card_type": card["card_type"],
+                "source_kind": card.get("source_kind"),
                 "node_id": primary_node,
                 "node_title": node["title"] if node else "",
                 "unclassified": bool(node and node["kind"] == "inbox"),
             }
         )
+    return created, skipped_signal, skipped_duplicate
 
-    return {
-        "worth_recording": worth,
-        "reason": clean_text(data.get("reason"), 500),
-        "problem_id": problem_id,
-        "cards": created,
-        "tier": tier,
-        "skipped_signal": skipped_signal,
-        "skipped_duplicate": skipped_duplicate,
-        "model": result.model,
-    }
+
+def _extract_self_discovery(
+    conn,
+    settings: Settings,
+    *,
+    subject_id: int,
+    session_id: int,
+    transcript: str,
+    anchor_id: int | None,
+    problem_id: int | None,
+    inbox_id: int,
+    node_list: str,
+    existing: list[dict],
+    subject_name: str,
+) -> list[dict]:
+    """学生强调过「这是我自己发现的」，但常规抽卡没给 self 卡时的兜底。
+
+    单独一次窄提示词的调用：只问「他自己的那句发现是什么、能不能变成动作」。
+    失败不影响主路——宁可少一张卡，也不能让整轮抽卡炸掉。
+    """
+    prompt = prompts.render(
+        "self_discovery",
+        subject_name=subject_name,
+        node_list=node_list,
+        transcript=transcript,
+        existing_cards=_format_existing(existing),
+    )
+    try:
+        data, result = complete_json(
+            "extract_self",
+            [{"role": "user", "content": prompt}],
+            settings,
+            validate=_validate,
+            max_tokens=4000,
+            temperature=0.2,
+            conn=conn,
+            session_id=session_id,
+        )
+    except Exception as exc:  # noqa: BLE001 —— 兜底失败不许影响主路
+        print(f"[extract] 自悟兜底失败（会话 {session_id}）：{exc}", file=sys.stderr)
+        return []
+
+    raw_cards = data.get("cards") or []
+    # 兜底出来的必须真是「他自己的」：不给 self 的全部丢掉，别污染金色标记。
+    self_cards = [
+        raw for raw in raw_cards if str(raw.get("source_kind") or "").strip().lower() == "self"
+    ]
+    if not self_cards:
+        return []
+    created, _skipped_signal, _skipped_duplicate = _persist_cards(
+        conn,
+        settings,
+        subject_id=subject_id,
+        session_id=session_id,
+        anchor_id=anchor_id,
+        problem_id=problem_id,
+        model=result.model,
+        raw_cards=self_cards,
+        tier_cfg={"cap": 1, "min_value": 0.0, "signals": set(VALID_SIGNALS), "note": ""},
+        skip_value_filter=True,
+        inbox_id=inbox_id,
+    )
+    return created
 
 
 def _resolve_node(conn, subject_id: int, slug: str | None, inbox_id: int) -> int:

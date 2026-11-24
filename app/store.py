@@ -445,6 +445,8 @@ CARD_COLUMNS = (
     "resulting_context",
     "tags",
     "source_kind",
+    "source_quote",
+    "source_role",
     "status",
     "outcome",
     "session_id",
@@ -559,6 +561,22 @@ def existing_card_titles(conn, subject_id: int, limit: int = 40) -> list[str]:
             (subject_id, limit),
         )
     ]
+
+
+def existing_card_briefs(conn, subject_id: int, limit: int = 40) -> list[dict]:
+    """给抽卡提示词用的已有卡清单：标题 + 短句柄 + 信号 + 来源。
+
+    只给标题时，模型判「和旧卡重复」几乎没有依据——它看不到旧卡讲的是哪一层。
+    带上 short_title 与 source_kind，才能区分「同一件事换个说法」和「比旧卡多走了一步」，
+    也才不会把学生自己的发现当成旧卡的重复而丢掉。
+    """
+    return rows(
+        conn,
+        "SELECT id, title, short_title, signal, source_kind FROM card "
+        "WHERE subject_id = ? AND status IN ('active','draft') "
+        "ORDER BY created_at DESC LIMIT ?",
+        (subject_id, limit),
+    )
 
 
 def _card_where(

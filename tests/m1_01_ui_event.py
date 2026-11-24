@@ -23,7 +23,8 @@ sid = int(subject["id"])
 
 print("① 迁移")
 version_max = db.scalar(conn, "SELECT MAX(version) FROM schema_version", (), 0)
-harness.check("schema_version 到 7", version_max == 7, str(version_max))
+latest = max(int(p.name.split("_", 1)[0]) for p in (Path(__file__).resolve().parent.parent / "app" / "migrations").glob("*.sql"))
+harness.check("schema_version 到最新", version_max == latest, str(version_max))
 table = db.one(conn, "SELECT name FROM sqlite_master WHERE type='table' AND name='ui_event'")
 harness.check("ui_event 表存在", table is not None, str(table))
 

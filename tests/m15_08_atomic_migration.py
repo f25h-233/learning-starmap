@@ -44,8 +44,9 @@ def version(conn) -> int:
 
 settings = harness.temp_settings()
 conn = db.connect(settings.db_path)
-db.migrate(conn, MIGRATIONS)  # 先正常建到 7，后面的坏迁移才有 card 表可改
-harness.check("基线库在 v7", version(conn) == 7, str(version(conn)))
+db.migrate(conn, MIGRATIONS)  # 先正常建到最新，后面的坏迁移才有 card 表可改
+LATEST = max(int(p.name.split("_", 1)[0]) for p in MIGRATIONS.glob("*.sql"))
+harness.check("基线库在最新版", version(conn) == LATEST, str(version(conn)))
 before_tables = tables(conn)
 before_cols = columns(conn, "card")
 
@@ -69,7 +70,7 @@ harness.check("失败后没有残留新表", "atomic_probe" not in tables(conn),
 harness.check(
     "失败后 card 没有残留新列", columns(conn, "card") == before_cols, str(sorted(columns(conn, "card") - before_cols))
 )
-harness.check("失败后 schema_version 没有 99", version(conn) == 7, str(version(conn)))
+harness.check("失败后 schema_version 没有 99", version(conn) == LATEST, str(version(conn)))
 # 旧实现是「executescript 逐句自动提交」：走到这里上面两条「没残留」必红。
 
 print("② 失败后连接仍可用，换好脚本能接着跑")
@@ -120,10 +121,12 @@ harness.check("失败后 ui_event 没被改名走", "ui_event" in tables(half) a
 harness.check("失败后版本仍是 6（与表结构同进同退）", version(half) == 6, str(version(half)))
 # 旧实现在这里：accepted_by 已加、ui_event 已被 RENAME，版本仍是 6 → 上面两条必红。
 
-# 把完整 0007 放回去，重跑必须成功——原子性把库留在了可恢复的状态。
-shutil.copy(MIGRATIONS / "0007_consumption.sql", legacy / "0007_consumption.sql")
+# 把完整的「0007 及其后的迁移」放回去，重跑必须成功——原子性把库留在了可恢复的状态。
+for path in sorted(MIGRATIONS.glob("*.sql")):
+    if int(path.name.split("_", 1)[0]) >= 7:
+        shutil.copy(path, legacy / path.name)
 ran = db.migrate(half, legacy)
-harness.check("换回完整 0007 后重跑成功", version(half) == 7, str(ran))
+harness.check("换回完整 0007 后重跑成功", version(half) == LATEST, str(ran))
 harness.check(
     "重跑后列齐了",
     {"accepted_by", "accepted_at"} <= columns(half, "card"),
@@ -156,7 +159,7 @@ node_id = db.insert(
 db.insert(fk_conn, "node_source", {"node_id": node_id, "material_id": material_id, "locator": "p.1", "created_at": db.utcnow()})
 fk_conn.commit()
 ran = db.migrate(fk_conn, MIGRATIONS)
-harness.check("0003…0007 都跑了", version(fk_conn) == 7, str(ran))
+harness.check("0003 到最后都跑了", version(fk_conn) == LATEST, str(ran))
 harness.check(
     "node_source.material_id 还在（0003 重建表时没被 ON DELETE SET NULL 抹掉）",
     db.scalar(fk_conn, "SELECT COUNT(*) FROM node_source WHERE material_id = ?", (material_id,), 0) == 1,

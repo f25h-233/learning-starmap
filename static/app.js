@@ -214,35 +214,173 @@ function bindComposer(sessionId) {
   const thumbs = document.getElementById('composer-thumbs');
   const sendBtn = document.getElementById('send-btn');
   const messagesEl = document.getElementById('messages');
+  // 选图之后立刻上传：每项是 { file, preview, state, path, error, xhr }
+  // state: uploading | done | failed
+  // 以前是点发送才上传，用户要对着不动的界面等缩略图变成消息——最难忍的那一段。
   let files = [];
   let busy = false;
+
+  const hasPendingUpload = () => files.some((item) => item.state === 'uploading');
+  const failedUploads = () => files.filter((item) => item.state === 'failed');
+
+  function updateSendState() {
+    // 传失败也置灰：submit 里会拦，但按钮看起来还能点会让人一直点。
+    const blocked = busy || hasPendingUpload() || failedUploads().length > 0;
+    sendBtn.disabled = blocked;
+    sendBtn.classList.toggle('uploading', hasPendingUpload());
+    if (failedUploads().length) {
+      setHint('有图片没传上去，点缩略图上的 ↻ 重试，或 × 移除', true);
+    }
+  }
+
+  function uploadOne(item) {
+    item.state = 'uploading';
+    item.error = '';
+    renderThumbs();
+    updateSendState();
+    prepareImage(item.file)
+      .then((prepared) => {
+        const fd = new FormData();
+        fd.append('file', prepared);
+        const xhr = new XMLHttpRequest();
+        item.xhr = xhr;
+        xhr.open('POST', '/api/images');
+        xhr.upload.onprogress = (event) => {
+          if (!event.lengthComputable) return;
+          item.progress = Math.max(0.05, event.loaded / event.total);
+          paintProgress(item);
+        };
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            try {
+              item.path = JSON.parse(xhr.responseText).path;
+              item.state = 'done';
+              item.progress = 1;
+            } catch (err) {
+              item.state = 'failed';
+              item.error = '返回内容看不懂';
+            }
+          } else {
+            item.state = 'failed';
+            item.error = 'HTTP ' + xhr.status;
+          }
+          item.xhr = null;
+          renderThumbs();
+          updateSendState();
+        };
+        xhr.onerror = () => {
+          item.state = 'failed';
+          item.error = '网络断了';
+          item.xhr = null;
+          renderThumbs();
+          updateSendState();
+        };
+        xhr.send(fd);
+      })
+      .catch((err) => {
+        item.state = 'failed';
+        item.error = (err && err.message) || '处理失败';
+        renderThumbs();
+        updateSendState();
+      });
+  }
+
+  // 只更新环形进度，不重建 DOM——重建会把正在上传的 XHR 状态画丢，也会闪。
+  function paintProgress(item) {
+    const ring = thumbs && thumbs.querySelector('[data-ring-for="' + item.uid + '"]');
+    if (!ring) return;
+    const pct = Math.round((item.progress || 0) * 100);
+    ring.style.setProperty('--p', String(item.progress || 0));
+    const label = ring.querySelector('.thumb-pct');
+    if (label) label.textContent = pct + '%';
+    ring.setAttribute('aria-label', '上传中 ' + pct + '%');
+  }
+
+  function addFiles(list) {
+    const added = [];
+    Array.from(list || []).forEach((file) => {
+      if (!file) return;
+      const item = {
+        uid: 'f' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+        file,
+        preview: URL.createObjectURL(file),
+        state: 'uploading',
+        path: '',
+        error: '',
+        progress: 0,
+        xhr: null,
+      };
+      files.push(item);
+      added.push(item);
+    });
+    renderThumbs();
+    updateSendState();
+    added.forEach(uploadOne);
+  }
+
+  function removeAt(index) {
+    const item = files[index];
+    if (!item) return;
+    if (item.xhr) item.xhr.abort();
+    if (item.preview) URL.revokeObjectURL(item.preview);
+    files.splice(index, 1);
+    renderThumbs();
+    updateSendState();
+  }
 
   function renderThumbs() {
     if (!thumbs) return;
     thumbs.innerHTML = '';
-    files.forEach((file, index) => {
+    files.forEach((item, index) => {
       const wrap = document.createElement('div');
-      wrap.className = 'thumb';
+      wrap.className = 'thumb thumb-' + item.state;
       const img = document.createElement('img');
-      img.src = URL.createObjectURL(file);
+      img.src = item.preview;
+      wrap.appendChild(img);
+
+      if (item.state === 'uploading') {
+        const ring = document.createElement('div');
+        ring.className = 'thumb-ring';
+        ring.dataset.ringFor = item.uid;
+        ring.style.setProperty('--p', String(item.progress || 0));
+        ring.setAttribute('role', 'progressbar');
+        ring.setAttribute('aria-valuemin', '0');
+        ring.setAttribute('aria-valuemax', '100');
+        const label = document.createElement('span');
+        label.className = 'thumb-pct';
+        label.textContent = Math.round((item.progress || 0) * 100) + '%';
+        ring.appendChild(label);
+        wrap.appendChild(ring);
+      } else if (item.state === 'failed') {
+        const badge = document.createElement('button');
+        badge.type = 'button';
+        badge.className = 'thumb-retry';
+        badge.title = item.error ? '重试（' + item.error + '）' : '重试';
+        badge.textContent = '↻';
+        badge.addEventListener('click', () => uploadOne(item));
+        wrap.appendChild(badge);
+      } else {
+        const ok = document.createElement('span');
+        ok.className = 'thumb-ok';
+        ok.title = '已上传';
+        ok.textContent = '✓';
+        wrap.appendChild(ok);
+      }
+
       const remove = document.createElement('button');
       remove.type = 'button';
       remove.textContent = '×';
       remove.title = '移除';
-      remove.addEventListener('click', () => {
-        URL.revokeObjectURL(img.src);
-        files.splice(index, 1);
-        renderThumbs();
-      });
-      wrap.append(img, remove);
+      remove.className = 'thumb-x';
+      remove.addEventListener('click', () => removeAt(index));
+      wrap.appendChild(remove);
       thumbs.appendChild(wrap);
     });
   }
 
   fileInput?.addEventListener('change', () => {
-    files = files.concat(Array.from(fileInput.files || []));
+    addFiles(fileInput.files);
     fileInput.value = '';
-    renderThumbs();
   });
 
   textarea.addEventListener('paste', (event) => {
@@ -252,8 +390,7 @@ function bindComposer(sessionId) {
       .map((item) => item.getAsFile())
       .filter(Boolean);
     if (pasted.length) {
-      files = files.concat(pasted);
-      renderThumbs();
+      addFiles(pasted);
     }
   });
 
@@ -271,9 +408,10 @@ function bindComposer(sessionId) {
     if (localFiles.length) {
       const box = document.createElement('div');
       box.className = 'msg-images';
-      localFiles.forEach((file, index) => {
+      localFiles.forEach((item, index) => {
         const img = document.createElement('img');
-        img.src = URL.createObjectURL(file);
+        // item 是 { file, preview } 的草稿项；preview 是本地 objectURL
+        img.src = item.preview || URL.createObjectURL(item.file);
         const serverPath = (imagePaths && imagePaths[index]) || '';
         const name = String(serverPath).split(/[\\/]/).pop();
         if (name) img.dataset.mediaSrc = '/media/' + name;
@@ -376,25 +514,25 @@ function bindComposer(sessionId) {
     if (busy) return;
     const text = (textarea.value || '').trim();
     if (!text && !files.length) return;
+    // 还有图没传完 / 传失败：不发。以前是点发送才上传，用户要干等；
+    // 现在图在选中的那一刻就已经在传了，发送只等最后一张。
+    if (hasPendingUpload()) {
+      setHint('图片还在传，传完再发', true);
+      return;
+    }
+    if (failedUploads().length) {
+      setHint('有图片没传上去，点缩略图上的 ↻ 重试，或 × 移除', true);
+      return;
+    }
 
     busy = true;
     sendBtn.disabled = true;
     let ui = null;
     const localFiles = files.slice();
+    const imagePaths = localFiles.map((item) => item.path).filter(Boolean);
     const baseline = window.STARMAP_NEW_COUNT || 0;
 
     try {
-      const imagePaths = [];
-      for (const file of localFiles) {
-        setHint('上传图片…');
-        const prepared = await prepareImage(file);
-        const fd = new FormData();
-        fd.append('file', prepared);
-        const res = await fetch('/api/images', { method: 'POST', body: fd });
-        if (!res.ok) throw new Error(await res.text());
-        imagePaths.push((await res.json()).path);
-      }
-
       const userArticle = appendUser(text, localFiles, imagePaths);
       files = [];
       renderThumbs();
@@ -468,6 +606,7 @@ function bindComposer(sessionId) {
       if (ui && ui.ticker) clearInterval(ui.ticker);
       busy = false;
       sendBtn.disabled = false;
+      updateSendState();
       textarea.focus();
     }
   });
@@ -486,11 +625,19 @@ function bindComposer(sessionId) {
 // ── 本场线索 ──────────────────────────────────────────
 function draftCard(card) {
   const wrap = document.createElement('div');
-  wrap.className = 'draft-card';
+  const isSelf = card.source_kind === 'self';
+  wrap.className = 'draft-card' + (isSelf ? ' is-self' : '');
   const title = document.createElement('div');
   title.className = 'draft-title';
   title.textContent = card.short_title || card.title;
   title.title = card.title;
+  if (isSelf) {
+    const badge = document.createElement('span');
+    badge.className = 'chip self';
+    badge.style.marginLeft = '6px';
+    badge.textContent = '我悟的';
+    title.appendChild(badge);
+  }
   const essence = document.createElement('div');
   essence.className = 'draft-essence';
   essence.textContent = card.trigger_text || card.intuition || card.boundary || '';

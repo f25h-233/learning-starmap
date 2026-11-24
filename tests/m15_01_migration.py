@@ -20,7 +20,8 @@ print("① 老库（v6）→ 新库（v7），ui_event 数据不丢")
 legacy = harness.temp_dir() / "migs"
 legacy.mkdir(parents=True, exist_ok=True)
 for path in sorted(MIGRATIONS.glob("*.sql")):
-    if not path.name.startswith("0007"):
+    # 老库停在 v6：只拷 0006 及之前的
+    if int(path.name.split("_", 1)[0]) < 7:
         shutil.copy(path, legacy)
 
 from app import db
@@ -29,12 +30,15 @@ legacy_settings = harness.temp_settings()
 conn = db.connect(legacy_settings.db_path)
 ran = db.migrate(conn, legacy)
 harness.check("先跑到 6", db.scalar(conn, "SELECT MAX(version) FROM schema_version", (), 0) == 6, str(ran))
+
 db.insert(conn, "ui_event", {"kind": "search", "query": "老数据", "created_at": db.utcnow()})
 conn.commit()
 
 ran = db.migrate(conn, MIGRATIONS)
 harness.check("0007 跑过了", any(name.startswith("0007") for name in ran), str(ran))
-harness.check("版本到 7", db.scalar(conn, "SELECT MAX(version) FROM schema_version", (), 0) == 7, "")
+# 版本号跟着仓库里的迁移走：本套件验的是 0007 不丢数据，不是「永远停在 7」
+latest = max(int(p.name.split("_", 1)[0]) for p in MIGRATIONS.glob("*.sql"))
+harness.check("版本到最新", db.scalar(conn, "SELECT MAX(version) FROM schema_version", (), 0) == latest, str(latest))
 kept = db.one(conn, "SELECT kind, query FROM ui_event WHERE query = '老数据'")
 harness.check("老事件还在", kept is not None and kept["kind"] == "search", str(kept))
 harness.check(

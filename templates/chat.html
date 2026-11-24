@@ -55,8 +55,8 @@
       </label>
       <div class="embed {{ 'ok' if embed_status.available else 'off' }}">
         嵌入：{{ '本地模型在线' if embed_status.available else '未启用，检索退化为关键词' }}
-      <button class="install-btn install-btn-foot" type="button" hidden>添加到桌面</button>
       </div>
+      <button class="install-btn install-btn-foot" type="button" hidden>添加到桌面</button>
     </div>
   </aside>
 
@@ -175,8 +175,8 @@
     </h3>
     <div id="just-accepted">
       {% for c in just_accepted %}
-      <div class="draft-card" data-id="{{ c.id }}">
-        <div class="draft-title" title="{{ c.title }}">{{ c.short_title or c.title }}</div>
+      <div class="draft-card{{ ' is-self' if c.source_kind == 'self' else '' }}" data-id="{{ c.id }}">
+        <div class="draft-title" title="{{ c.title }}">{{ c.short_title or c.title }}{% if c.source_kind == 'self' %}<span class="chip self" style="margin-left:6px">我悟的</span>{% endif %}</div>
         <div class="draft-actions">
           <a class="btn btn-small ghost" href="/card/{{ c.id }}">全文</a>
           <button class="btn btn-small ghost" onclick="undoAccept({{ c.id }})">撤回</button>
@@ -194,8 +194,8 @@
       <div id="drafts-panel">
         {% if drafts %}
           {% for c in drafts %}
-          <div class="draft-card" data-id="{{ c.id }}">
-            <div class="draft-title" title="{{ c.title }}">{{ c.short_title or c.title }}</div>
+          <div class="draft-card{{ ' is-self' if c.source_kind == 'self' else '' }}" data-id="{{ c.id }}">
+            <div class="draft-title" title="{{ c.title }}">{{ c.short_title or c.title }}{% if c.source_kind == 'self' %}<span class="chip self" style="margin-left:6px">我悟的</span>{% endif %}</div>
             <div class="draft-essence">{{ c.trigger_text or c.intuition or c.boundary or '' }}</div>
             <div class="draft-actions">
               <button class="btn btn-small primary" onclick="confirmCard({{ c.id }})">收下</button>
