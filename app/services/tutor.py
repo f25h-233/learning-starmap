@@ -706,6 +706,11 @@ def _handle_advance(state, action, *, seq, notes, **_kw) -> None:
         state.phase = "COMPLETE"
         _append(state, "complete", seq=seq)
         notes.append("目标完成。")
+        # 前置补完就自动回到原目标（spec M1.6-8）：`advance` 是唯一能把相位推到
+        # COMPLETE 的动作，所以恢复必须挂在这里——否则 `restore_goal` 一次都不会被调用，
+        # "补完自动恢复"只是 docstring 里的一句话。它自己带 origin 守卫，
+        # 不会把 `retarget` 存下的原目标也一起恢复（那是手动换回来的）。
+        restore_goal(state)
         return
     state.current += 1
     state.phase = "NEXT_STEP"
@@ -1328,3 +1333,116 @@ def user_escape(
     if not ok:
         raise EscapeError(notes[0] if notes else "这一步没法一键执行。")
     return new_state, note
+
+# ── 前置知识分支（spec M1.6-8；对标项目的「安装分支」改写而来） ───────
+
+
+def prereq_gap(conn, subject_id: int, node_id: int | None) -> dict | None:
+    """他要学的这个节点，有没有**未掌握的前置**。
+
+    M1.6 只有两条确定性信号可用（`node_edge` 到 M5 才建边，现在零写入）：
+
+      1. 树的物理顺序：同父节点下 sort_order 更小的兄弟（教材编排顺序 = 前置顺序）
+      2. 卡库覆盖：那个前置节点上的 active 卡数 + 通过的核查数
+
+    两条都得「没掌握」才算缺口。**没有父节点（孤儿/收件箱）直接 None，不猜。**
+    错判前置会把人带偏，比漏判贵得多。
+
+    `subject_id` 保留在签名里是为了调用方语义完整（要学的是哪个学科的目标）；
+    查兄弟只用节点自己的父子链，跨学科本来也串不到一起。
+    """
+    if not node_id:
+        return None
+    node = store.node_by_id(conn, node_id)
+    if node is None or not node.get("parent_id"):
+        return None
+
+    # **最近的**那个更早兄弟才算前置：`DESC` 取紧挨着的前一个，
+    # 写成 `ASC` 会拿到整节最开头那个（不是教材顺序里的直接前置）。
+    prev = store.one(
+        conn,
+        "SELECT * FROM node WHERE parent_id = ? AND status = 'active' "
+        "  AND sort_order < ? AND kind IN ('leaf','section') "
+        "ORDER BY sort_order DESC LIMIT 1",
+        (int(node["parent_id"]), int(node.get("sort_order") or 0)),
+    )
+    if prev is None:
+        return None
+
+    cards = int(store.scalar(
+        conn,
+        "SELECT COUNT(*) FROM card c JOIN card_node cn ON cn.card_id = c.id "
+        "WHERE cn.node_id = ? AND c.status = 'active'",
+        (int(prev["id"]),),
+        0,
+    ))
+    # 判过没有**必须按节点查**：按学科查的话，一次通过就把全科的前置缺口永久抹掉。
+    passed = int(store.scalar(
+        conn,
+        "SELECT COUNT(*) FROM evidence "
+        "WHERE kind = 'tutor_verify' AND grade = 1.0 AND node_id = ?",
+        (int(prev["id"]),),
+        0,
+    ))
+    # 有卡 **或** 判过 → 视为已掌握，不算缺口
+    if cards > 0 or passed > 0:
+        return None
+    return {"id": int(prev["id"]), "title": prev["title"], "slug": prev["slug"]}
+
+
+def apply_prereq(state: TutorState, gap: dict, *, seq: int) -> TutorState:
+    """把目标临时改成「补前置」，原目标存起来，补完自动恢复。
+
+    两个选项（spec A14 改写）：
+      选项1：先去补前置（当前步改成那个节点）——本函数走这条
+      选项2：把当前目标临时改成「补前置」——同样走这条，区别只在于 `original_goal` 已存在时不再覆盖
+
+    `node_id` 也随之切到前置节点：核查随后要记在**那个**节点上，
+    否则补完前置之后 `tutor_verify` 全记在旧节点上，判断「掌握没有」永远判不出来。
+    """
+    if state.original_goal is None:
+        state.original_goal = state.goal
+    state.goal = f"先把前置「{gap['title']}」补上"
+    if gap.get("id"):
+        state.node_id = int(gap["id"])
+    _append(state, "prereq", seq=seq, node_id=gap.get("id"), title=gap.get("title"))
+    return state
+
+
+def _last_goal_origin(state: TutorState) -> str:
+    """最后一次改目标的是谁：`prereq` / `retarget` / 都不是 → ""。
+
+    ⚠️ 扫**全部** `events` 而不是 `effective_events`：`back` 作废的是**核查证据**，
+    不是「目标为什么变成现在这样」。补前置途中回退一次，目标仍然是在补前置。
+
+    只认这两种事件：它们是 `events` 里仅有的两个会写 `original_goal` 的动作
+    （`prereq` 见 `apply_prereq`，`retarget` 见 `user_escape`）。`plan` 也会改 `goal`，
+    但它不写 `original_goal`，所以它不改「原目标是哪一代的」这件事。
+    """
+    for event in reversed(state.events):
+        kind = str(event.get("kind") or "")
+        if kind in ("prereq", "retarget"):
+            return kind
+    return ""
+
+
+def restore_goal(state: TutorState) -> TutorState:
+    """前置补完（那一块 COMPLETE）时自动恢复原目标。
+
+    **`original_goal` 是 `prereq` 与 `retarget` 共用的一个格子**，所以这里必须看
+    「最后一次改目标的是谁」：只有 `prereq` 才自动恢复。
+
+    `retarget` 的语义（T5 的 note 原话）是「原来的目标留着，**回头可以换回来**」——
+    手动换，不是学完自动换回。不加这道守卫的话，用户说「换成弄懂导数定义」、
+    做完这一步 → `phase=COMPLETE` → 目标被静默改回旧的那个，他刚说的新目标就丢了。
+    """
+    if (
+        state.original_goal
+        and state.phase == "COMPLETE"
+        and state.goal != state.original_goal
+        and _last_goal_origin(state) == "prereq"
+    ):
+        state.goal = state.original_goal
+        state.original_goal = None
+        _append(state, "goal_restored", seq=0)
+    return state

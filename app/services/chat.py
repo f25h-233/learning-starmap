@@ -226,8 +226,29 @@ def _write_meta(conn, message_id: int, extra: dict) -> None:
 
 
 def _prereq_for(conn, session: dict, state: tutor.TutorState) -> dict | None:
-    """T8 接上真实的前置查询；本任务先返回 None（保持装配点存在）。"""
-    return None
+    """只有在 DIAGNOSE（还没开步）时查前置；开步之后不再改目标。
+
+    ⚠️ 已知限制（M1.6 不做，见 task-8-report §6 与 spec §6.7.6）：`session` 表
+    里**没有目标节点字段**（M1.6 不新增列，那会牵动 0009 之外的 schema 决定）。
+    学生没指定目标节点时，锚点只能取「本学科最近一张 primary 卡挂的节点」——
+    所以他刚说完「我要学第一换元法」而最近那张卡挂在「直接积分法」上时，
+    会拿错锚点。真正精确的实现要等 M2 闸门有 `problem` 表数据（题目自带 node）。
+    """
+    if state.phase not in ("INIT", "DIAGNOSE"):
+        return None
+    subject_id = session.get("subject_id")
+    if subject_id is None:
+        return None
+    node = store.one(
+        conn,
+        "SELECT n.id FROM card_node cn JOIN node n ON n.id = cn.node_id "
+        "WHERE cn.role = 'primary' AND n.subject_id = ? "
+        "ORDER BY cn.created_at DESC LIMIT 1",
+        (int(subject_id),),
+    )
+    # 学生没指定目标节点时，用最近一张卡挂的节点当锚点；连锚点都没有就 None
+    anchor = int(node["id"]) if node else None
+    return tutor.prereq_gap(conn, int(subject_id), anchor)
 
 
 def user_escape(
@@ -367,9 +388,12 @@ def stream_turn(
     tutor_meta: dict[str, Any] = {}
     new_state: tutor.TutorState | None = None
     if cfg.enabled:
+        # T4 报告 §5-9 把这一处交接给 T8：前端只走 `/stream`（`static/app.js:462`），
+        # 这里不接的话前置分支在产品路径上是死代码——`send_turn` 只有测试在用。
+        prereq = _prereq_for(conn, session, state)
         new_state, notes = tutor.apply_actions(
             state, actions, text=raw, user_text=text,
-            has_images=bool(llm_parts), seq=int(user_message["id"]), prereq=None, cfg=cfg,
+            has_images=bool(llm_parts), seq=int(user_message["id"]), prereq=prereq, cfg=cfg,
         )
         tutor_meta = {"notes": notes, "phase": new_state.phase}
     message = store.add_message(
