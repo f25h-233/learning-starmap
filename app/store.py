@@ -36,7 +36,14 @@ def list_subjects(conn) -> list[dict]:
 
 
 def get_subject(conn, ref: int | str) -> dict | None:
-    if isinstance(ref, int) or str(ref).isdigit():
+    """按 id（int / 十进制数字串）或 slug 查学科。
+
+    ⚠️ 必须是 `isdecimal` 而不是 `isdigit`：`'²'.isdigit()` 是 True 而 `int('²')` 抛
+    ValueError。`ref` 是**用户可控输入**——`/chat?subject=²` 的查询参数经
+    `main.py:235` 直接进来，只按 `isdigit` 守卫会让**整个页面 500**。
+    与 `tutor.py` 的 `node_id`/`step`、`materials.parse_page_spec` 是同一个病。
+    """
+    if isinstance(ref, int) or str(ref).isdecimal():
         return one(conn, "SELECT * FROM subject WHERE id = ?", (int(ref),))
     return one(conn, "SELECT * FROM subject WHERE slug = ?", (str(ref),))
 

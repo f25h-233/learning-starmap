@@ -359,6 +359,36 @@ try:
 except Exception as exc:  # noqa: BLE001
     harness.check("正常页码输入仍可用", False, f"{type(exc).__name__}: {exc}")
 
+print("⑨d get_subject 不会在非十进制数字上崩（URL 查询参数可控）")
+# `app/main.py:310` 的 `/chat` 路由把 **URL 查询参数** `subject: str | None` 直接交给
+# `current_subject` → `store.get_subject(conn, slug)`（main.py:235）。
+# 所以 `/chat?subject=²` 是**用户可控输入**：`isdigit()` 放行、下一行 `int(ref)` 抛
+# ValueError → **整个页面 500**。这条与 §9 的其余五处是同一个病。
+conn9 = db.connect(settings.db_path)
+try:
+    got = store.get_subject(conn9, "²")
+    harness.check("get_subject('²') 不崩", True, "")
+    # 回落语义：不是十进制数字 → 当 slug 查 → 没有这个 slug → None（不是 500，也不是第 1 个学科）
+    harness.check("回落成 slug 查询（查不到就 None）", got is None, str(got))
+except Exception as exc:  # noqa: BLE001
+    harness.check("get_subject('²') 不崩", False, f"{type(exc).__name__}: {exc}")
+    harness.check("回落成 slug 查询（查不到就 None）", False, "未执行（上一条已崩）")
+# 反方向：两条正常路径**必须照旧**（别用「一律当 slug」换来的假绿）
+try:
+    by_slug = store.get_subject(conn9, "math")
+    harness.check("get_subject('math') 仍按 slug 查到", bool(by_slug) and by_slug.get("slug") == "math",
+                  str(by_slug))
+    by_id = store.get_subject(conn9, int(by_slug["id"]))
+    harness.check("get_subject(<int id>) 仍按 id 查到",
+                  bool(by_id) and int(by_id["id"]) == int(by_slug["id"]), str(by_id))
+    # 十进制**字符串**也必须按 id 查（'1' 是 slug 还是 id？沿用原语义：数字串 = id）
+    by_digit = store.get_subject(conn9, "1")
+    harness.check("get_subject('1') 仍按 id 查（数字串语义没变）",
+                  bool(by_digit) and int(by_digit["id"]) == 1, str(by_digit))
+except Exception as exc:  # noqa: BLE001
+    harness.check("正常 ref 输入仍可用", False, f"{type(exc).__name__}: {exc}")
+conn9.close()
+
 print("⑩ 跳过：模型路径缺 reason 不收；有 reason 才落盘（R21 的 _handle_skip）")
 skip_base = three_steps()
 skip_none, notes_sn = tutor.apply_actions(skip_base, [tutor.Action("skip", {})],
