@@ -636,9 +636,16 @@ async function refreshTutorEscape(sessionId2) {
   if (!data.enabled || (!data.show_escape && !data.paused)) { box.hidden = true; return; }
   box.hidden = false;
   box.dataset.atThreshold = data.at_threshold ? '1' : '0';
+  // 暂停态只留「继续」。留着「暂停」是骗人的（相位已是 PAUSED，点了只会 400）；
+  // 跳过 / 换目标同样会被相位表拒——这一屏只有一个能点的按钮。
+  const paused = !!data.paused;
+  box.dataset.paused = paused ? '1' : '0';
+  for (const btn of box.querySelectorAll('button[data-escape]')) {
+    btn.hidden = paused ? btn.dataset.escape !== 'resume' : btn.dataset.escape === 'resume';
+  }
   const head = document.getElementById('tutor-escape-head');
-  head.textContent = data.paused
-    ? '已暂停——在下面说一句「继续」就接着走'
+  head.textContent = paused
+    ? '已暂停，进度存着。点「继续」就接着走'
     : (data.at_threshold
         ? '这一步已经试了几次了。换个出口？'
         : '卡住了可以换个出口');

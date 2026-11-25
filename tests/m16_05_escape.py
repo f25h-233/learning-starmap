@@ -117,6 +117,8 @@ harness.check("暂停后证据还在",
               str(tutor.fold(conn, sid3).events))
 p2 = client.post(f"/api/chat/{sid3}/tutor/skip", json={"reason": "x"})
 harness.check("暂停时跳过被拒", p2.status_code == 400, p2.text[:120])
+p2r = client.post(f"/api/chat/{sid3}/tutor/retarget", json={"goal": "换个目标"})
+harness.check("暂停时换目标也被拒", p2r.status_code == 400, p2r.text[:120])
 
 print("⑤ 换目标：原目标留着，回头能换回来")
 sid4 = fresh("换目标")
@@ -151,12 +153,20 @@ ROOT = Path(__file__).resolve().parent.parent
 CHAT_HTML = (ROOT / "templates" / "chat.html").read_text(encoding="utf-8")
 APP_JS = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
 CSS = (ROOT / "static" / "app.css").read_text(encoding="utf-8")
-for action in ("skip", "pause", "retarget"):
+for action in ("skip", "pause", "retarget", "resume"):
     harness.check(f"模板有 {action} 按钮", f'data-escape="{action}"' in CHAT_HTML, "")
 harness.check("绑定了 bindTutorEscape", "bindTutorEscape(" in CHAT_HTML, "")
 harness.check("JS 有 tutorEscape", "function tutorEscape" in APP_JS, "")
 harness.check("JS 有 refreshTutorEscape", "function refreshTutorEscape" in APP_JS, "")
 harness.check(".tutor-escape[hidden] 有显式样式", ".tutor-escape[hidden]" in CSS, "")
+# 暂停态必须把「暂停」换成「继续」：点还在的 pause 只会 400，用户看不出能出来。
+# 探针选「按 dataset.escape 与 'resume' 比较」这一句——只写死 'resume' 不够，
+# 字符串出现在任何地方都能过，测不到「真的在切按钮」。
+harness.check("JS 暂停态按 data.paused 切按钮",
+              "data.paused" in APP_JS and "dataset.escape !== 'resume'" in APP_JS,
+              "需要 paused 分支 + 按 escape 名切换")
+harness.check(".btn[hidden] 也有显式样式（.btn 是 inline-block，会盖掉 [hidden]）",
+              ".tutor-escape .btn[hidden]" in CSS, "")
 
 print("⑨ 不调模型：出口路径根本不碰 llm")
 # ⚠️ 不能数 llm_call 表：mock provider 不进 `_log_call`，那条断言在测试环境下恒真（空守卫）。
@@ -173,6 +183,36 @@ try:
     harness.check("一键出口零模型调用", hits == [], str(hits))
 finally:
     chat_svc.complete, chat_svc.llm_stream = orig_complete, orig_stream
+
+print("⑪ 暂停 → 一键继续（否则模型一漏标记，用户永久卡在 PAUSED）")
+sid_p = fresh("暂停后继续")
+p = client.post(f"/api/chat/{sid_p}/tutor/pause", json={})
+harness.check("先暂停", p.json().get("phase") == "PAUSED", str(p.json()))
+r = client.post(f"/api/chat/{sid_p}/tutor/resume", json={})
+harness.check("一键继续 200", r.status_code == 200, r.text[:200])
+# `.get` 而不是 `[...]`：400 时 body 没有 phase 键，下标会让整套测试在这里崩掉，
+# 后面的断言就一条都报不出来（第一轮实测就是这么被遮住的）。
+harness.check("回到暂停前的相位", r.json().get("phase") == "WAIT_FEEDBACK", str(r.json()))
+harness.check("继续之后判定仍不给点",
+              client.post(f"/api/chat/{sid_p}/tutor/verify", json={}).status_code == 400)
+harness.check("继续之后跳过恢复可用",
+              client.post(f"/api/chat/{sid_p}/tutor/skip", json={"reason": "x"}).status_code == 200)
+# 反方向：不在暂停时点 resume 不许把状态机推走（apply_actions 会给「当前没有暂停」）。
+sid_q = fresh("没暂停时点继续")
+noop = client.post(f"/api/chat/{sid_q}/tutor/resume", json={})
+harness.check("没暂停时点继续 → 400，不是静默 200", noop.status_code == 400, noop.text[:120])
+harness.check("没暂停时点继续，相位不动",
+              tutor.fold(conn, sid_q).phase == "WAIT_FEEDBACK", tutor.fold(conn, sid_q).phase)
+harness.check("没暂停时点继续，没多写证据",
+              db.scalar(conn, "SELECT COUNT(*) FROM evidence WHERE session_id = ?", (sid_q,), 0) == 0,
+              "")
+# 暂停态下 resume 之外仍然全拒（硬约束 1 不被这次放宽）：④ 已断言 skip/retarget，
+# 这里补 verify / advance。
+p_again = client.post(f"/api/chat/{sid_p}/tutor/pause", json={})
+harness.check("再暂停", p_again.json().get("phase") == "PAUSED", str(p_again.json()))
+for bad in ("verify", "advance", "back", "plan"):
+    rr = client.post(f"/api/chat/{sid_p}/tutor/{bad}", json={"goal": "x"})
+    harness.check(f"暂停态 {bad} 仍被拒", rr.status_code == 400, f"{rr.status_code} {rr.text[:100]}")
 
 print("⑩ 水位线：连续两次出口不许把同一条证据写两遍（T4 的顺序守卫）")
 # 新增段（brief 无）：② 跳过 + ⑨ 暂停是两次**成功**出口。若 meta 里存的是

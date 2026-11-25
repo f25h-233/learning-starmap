@@ -264,6 +264,9 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
   padding: 8px 14px; border-top: 1px dashed var(--line); background: var(--gold-soft, #fffbe8);
 }
 .tutor-escape[hidden] { display: none; }
+/* .btn 是 inline-block，同样会盖掉浏览器默认的 [hidden]。
+   暂停态靠 hidden 把「暂停/跳过/换目标」藏起来、只留「继续」，漏了这条就三个都露着。 */
+.tutor-escape .btn[hidden] { display: none; }
 .tutor-escape-head { flex: 1 1 100%; font-size: 12px; color: var(--muted); }
 .tutor-escape[data-at-threshold="1"] { background: #fff4e5; border-top-style: solid; }
 

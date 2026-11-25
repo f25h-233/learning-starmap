@@ -988,7 +988,15 @@ def persist(conn, state: TutorState, *, session_id: int, message_id: int | None 
 # 允许用户一键执行的出口。**其余动作一律拒绝**：
 # 判定（verify）与推进（advance/back）必须由模型落盘（GC26），
 # 用户点按钮也不能绕过——这是这台机器「不漂移」的根基。
-USER_ESCAPES = ("skip", "pause", "retarget")
+#
+# ⚠️ resume 必须在这里。PAUSED 相位**除 resume 外拒绝一切动作**，
+#    若 resume 没有一键入口，用户只能打字让模型输出 `@@TUTOR action=resume`：
+#    模型一漏标记，用户就永久卡死，没有任何按钮能出来。
+#    而暂停的全部用途就是「先放一下，回头继续」——最需要一键的偏偏是它（D1）。
+USER_ESCAPES = ("skip", "pause", "resume", "retarget")
+
+# 拒绝时给用户看的名字（和阶段的读法一致，别直接 join 元组给用户看）。
+_ESCAPE_LABELS = {"skip": "跳过", "pause": "暂停", "resume": "继续", "retarget": "换目标"}
 
 
 class EscapeError(ValueError):
@@ -1023,18 +1031,20 @@ def user_escape(
     state = copy.deepcopy(state)
     name = (action or "").strip().lower()
     if name not in USER_ESCAPES:
+        names = " / ".join(_ESCAPE_LABELS[n] for n in USER_ESCAPES)
         raise EscapeError(
-            f"只能一键跳过 / 暂停 / 换目标（{ '/'.join(USER_ESCAPES) }）；"
-            "判定与推进必须由老师落盘。"
+            f"只能一键{names}；判定与推进必须由老师落盘。"
         )
-    if state.phase == "PAUSED":
-        if name != "pause":
-            # 暂停态没有「继续」按钮（USER_ESCAPES 只有三个，resume 不在其中），
-            # 所以提示必须指向用户真正能做的动作：说一句话。
-            raise EscapeError("现在是暂停状态：在下面说一句「继续」就接着走。")
-        raise EscapeError("已经在暂停中了，在下面说「继续」就接着走。")
+    # COMPLETE 放最前：完成之后连 resume 都没有意义，先给最准确的那句话。
     if state.phase in ("COMPLETE",):
         raise EscapeError("这一场已经完成了。")
+    if state.phase == "PAUSED":
+        # 暂停态只认 resume：其余三个（skip / retarget / 再 pause）都会被相位表拒。
+        if name != "resume":
+            raise EscapeError("现在是暂停状态，只有「继续」能一键执行。")
+    elif name == "resume":
+        # 不在暂停时说 resume 没有任何事可做——直接说清楚，别静默 200。
+        raise EscapeError("现在没有暂停，不用继续。")
 
     if name == "skip":
         # 跳过必须说出口（spec），所以 reason 不能空——空就替用户写一句实话
@@ -1043,11 +1053,21 @@ def user_escape(
         note = "已跳过这一步。它会记在账上，后面相关的步骤会提醒可能受影响。"
     elif name == "pause":
         batch = [Action("pause", {})]
-        note = "已暂停，进度存下来了。说「继续」就接着走。"
+        note = "已暂停，进度存下来了。点「继续」就接着走。"
+    elif name == "resume":
+        batch = [Action("resume", {})]
+        note = "已经接着走了。"
     else:
         new_goal = (goal or "").strip()
         if not new_goal:
             raise EscapeError("换目标要先写清楚换成什么。")
+        # ⚠️ 换目标**不清失败计数**，这是决定不是漏写（controller R 已裁定）：
+        #    换目标不是「这一步失败的延续」，而是新目标的第 1 步；
+        #    但 `fails` 是**按步 key**（`板块#序号`）记的，而 retarget 不换步——
+        #    所以旧目标的失败次数会跟着同一个 key 继续算进阈值。
+        #    要不要「换目标 = 清零」需要 spec 拍板（见 task-5-report §6-C1），
+        #    这里刻意不动：清零会让「反复换目标」变成绕过强制出口的入口，
+        #    那正好是 spec §6.7.6 风险表要防的 A2。
         if state.original_goal is None:
             state.original_goal = state.goal
         state.goal = new_goal[:200]
@@ -1061,9 +1081,12 @@ def user_escape(
     )
     # 成功与否只看状态机有没有真的动（notes 非空不代表失败：成功时也有一句话）。
     moved = len(new_state.events) > before
-    ok = moved and (
-        new_state.phase == "PAUSED" if name == "pause" else new_state.phase == "NEXT_STEP"
-    )
+    if name == "pause":
+        ok = moved and new_state.phase == "PAUSED"
+    elif name == "resume":
+        ok = moved and new_state.phase != "PAUSED"
+    else:
+        ok = moved and new_state.phase == "NEXT_STEP"
     if not ok:
         raise EscapeError(notes[0] if notes else "这一步没法一键执行。")
     return new_state, note
