@@ -664,6 +664,12 @@ def _handle_plan(state, action, *, text, seq, prereq, notes, **_kw) -> None:
             target = requested
 
     step = Step(**block)
+    # **板块变了就是新的一步**，即使序号没变。
+    # 反例（R38-缺陷 2）：verify 不通过 → plan step=1 把【当前板块】换成 B →
+    # 旧实现就地改写 steps[0]，于是 ①板块成了 B 而【合格标准】还锁着 A 的（自相矛盾的步）、
+    # ②`A#1` 的核查历史成了孤儿、③同序号换板块还能沿用旧 seq 判重。
+    if target < len(state.steps) and state.steps[target].section != step.section:
+        target = len(state.steps)          # 追加为新的一步
     if target < len(state.steps):
         # 计划受理锁：同一步的【合格标准】只认第一次写进来的那一份。
         frozen = state.steps[target]
@@ -763,6 +769,16 @@ def _handle_back(state, action, *, seq, notes, **_kw) -> None:
     notes.append(f"已回到第 {target + 1} 步；这一步之后（含回退前）的核查结论与跳过记录都作废，要重新核。")
 
 
+# 裁决的保守序：数值越大越保守。**无法判断最保守，通过最激进。**
+# 正文与标记打架时取数值大的那个——这道闸存在的意义就是「不许假装通过」。
+_VERDICT_RANK = {"通过": 0, "不通过": 1, "无法判断": 2}
+
+
+def _more_conservative(*verdicts: str) -> str:
+    """返回更保守的那个裁决。认不出来的按「无法判断」（最保守）算。"""
+    return max(verdicts, key=lambda v: _VERDICT_RANK.get(v, 2)) if verdicts else "无法判断"
+
+
 def _handle_verify(state, action, *, text, user_text, has_images, seq, notes, **_kw) -> None:
     """落盘一次核查结论。**四条硬前置全在这里**（spec M1.6-5 / DSH B3）。
 
@@ -772,15 +788,25 @@ def _handle_verify(state, action, *, text, user_text, has_images, seq, notes, **
     **顺序就是优先级**，改动顺序等于改产品语义：
       1. 正文没有【核查结果】段 → 不受理（连落盘都没有，谈不上判断）
       2. `evidence=none` → 只能「无法判断」（这一步本来就没有可核查的东西）
-      3. 零信息回复 + 没图 → 不能「通过」（他说做完了，但什么都没拿出来）
-      4. 同一步重复核查 → 必须引用**更新的**证据（`seq` 更大）
+      3. 声称完成（`claims_done`）+ 没图 → 不能「通过」（他说做完了，但什么都没拿出来）
+      4a. 一条用户消息只落一次判定（同一轮里第二份判定不认）
+      4b. 同一步重复核查 → 必须引用**更新的**证据（`seq` 更大）
 
-    第 3 条**复用 `is_no_info`**（M1.6-6 的共享判据），不许在这里另写一份词表：
-    spec 把 M1.6-5 与 M1.6-6 定义成同一个判据的两个用法，两份实现必然漂移。
-    ⚠️ 已知缺口：`is_no_info("做完了")` 目前是 False（那是「零信息**反馈**」判据，
-    收的是「不行 / 不会 / 没反应」这类句子）——所以用户只打「做完了」四个字时
-    这道闸**拦不住**。要不要把「做完了」并进词表要 controller 拍板（那会同时改变
-    M1.6-6 的失败计数与 M2-7 的 gate_attempt 判分），见 task-6-report.md §5-1。
+    另：**正文与标记打架时取更保守的那个**（无法判断 > 不通过 > 通过），
+    在进入上面 2/3/4 之前就把 verdict 定下来。
+
+    **前置 3 的判据是 `claims_done`（声称完成），不是 `is_no_info`（零信息求助）。**
+    两个判据对应两件事，**不许合并**：
+      `is_no_info`  = 零信息**求助**（不行 / 不会 / 没反应）→ 计入失败计数（M1.6-6）
+      `claims_done` = **声称完成**（做完了 / 好了 / 搞定了）→ 只是「他没贴东西」，不计失败
+    合并会让「做完了」被错记成一次**失败**——他没说失败，他说自己做成了。
+    （历史：本函数曾用 `is_no_info` 当判据，而它不含「做完了」，于是这道闸在
+    真实对话里从不响；见 task-6-report.md §8。）
+
+    **裁决冲突取保守**：正文与标记打架时取「无法判断 > 不通过 > 通过」里更保守的一侧。
+
+    **`evidence` 白名单**：只有 `user` / `none` 合法，**缺省与乱写一律 `none`**——
+    「说通过却没说依据」就是没依据，不是「有用户工质」。
     """
     block = parse_verify_block(text)
     if block is None:
@@ -790,8 +816,25 @@ def _handle_verify(state, action, *, text, user_text, has_images, seq, notes, **
         _maybe_degrade(state, notes)
         return
 
-    verdict = norm_verdict(action.args.get("verdict") or block["verdict"])
-    evidence = (action.args.get("evidence") or "").strip().lower() or "user"
+    # 正文与标记打架 → **取更保守的那个**（无法判断 > 不通过 > 通过）。
+    # 这道闸存在的意义就是「不许假装通过」；两边打架时相信更悲观的那一侧。
+    # ⚠️ 标记**没给** verdict 不算「打架」：`norm_verdict("")` 是「无法判断」，
+    #    若拿它参与比较，所有「verdict 只写在正文里」的正常回合都会被降级。
+    block_verdict = norm_verdict(block["verdict"])
+    marker_raw = (action.args.get("verdict") or "").strip()
+    marker_verdict = norm_verdict(marker_raw)
+    if marker_raw and marker_verdict != block_verdict:
+        notes.append("正文与标记的裁决不一致，按更保守的那个判。")
+        verdict = _more_conservative(block_verdict, marker_verdict)
+    else:
+        verdict = block_verdict
+
+    # evidence 白名单：**只有 user / none 合法，缺省与乱写一律 none**。
+    # 旧实现是 `or "user"` —— 模型漏写 evidence 就等于「有用户工质」，前置 2 永远不触发。
+    # 「模型说通过但没说依据」就是**没依据**，不是「有用户工质」。
+    evidence = (action.args.get("evidence") or "").strip().lower()
+    if evidence not in ("user", "none"):
+        evidence = "none"
     key = state.step_key
 
     # 硬前置 2：证据来源是 none → 这一步本来就没有可核查的东西。
@@ -813,7 +856,20 @@ def _handle_verify(state, action, *, text, user_text, has_images, seq, notes, **
         notes.append("他只说了「做完了」而没贴任何东西，不能判通过。先要东西。")
         verdict = "无法判断"
 
-    # 硬前置 4：同一步重复核查必须引用新证据。
+    # 硬前置 4a：**一条用户消息只落一次判定**。
+    # `seq` 是本轮**用户消息的 id**——同一条 user 消息不可能承载两份「新证据」。
+    # 挡的是「一轮里模型先判不通过、再 plan 换板块、又判通过」这种一次吸入多条
+    # 判定的形态（R38-缺陷 2 的实测场景）：换板块后新步没有旧结论，逐 step 的规则
+    # 挡不住它，但「同一条 user 消息」这个更粗的粒度挡得住。
+    # ⚠️ 不能用「全局最后一条 verify 的 seq」代替逐 step 比较（那是 4b）：
+    #    回退后重判第 1 步时，全局最后一条是第 2 步的（seq 更大），会把它误拒——⑤b 钉住这个。
+    same_turn = [e for e in effective_events(state)
+                 if e.get("kind") == "verify" and _safe_int(e.get("seq"), 0) == seq]
+    if same_turn:
+        notes.append("一条消息里只能落一次判定，这一轮的第二次不认。")
+        return
+
+    # 硬前置 4b：同一步重复核查必须引用新证据。
     # `prev` 走 `effective_events`：回退之后的旧结论已作废 → 返回 None → 允许重判
     # （回退本来就是为了「重新核」）。所以这条闸不能绕过 `back`，也不会被 `back` 卡死。
     # ⚠️ `_safe_int` 而不是裸 `int()`：`events` 来自 message.meta_json（历史数据），
@@ -909,39 +965,70 @@ def is_no_info(text: str) -> bool:
 # **求助**词，而 spec M1.6-5 行 3 说的是**申报完成**。旧实现拿前者当后者用，
 # 于是「学生打完『做完了』就点发送」这个**最常见的反馈**永远进不了前置 3，
 # spec 写死的那道闸在真实对话里从不响。
-CLAIM_DONE_EXACT = frozenset({
-    "做完了", "做完了啊", "做完了呢", "我做完了", "都做完了",
-    "完成了", "我完成了", "好了", "好了啊", "弄好了", "我弄好了",
-    "搞定", "搞定了", "我搞定了", "做出来了", "我做出来了",
-    "算出来了", "我算出来了", "写完了", "我写完了", "看完了",
-})
-CLAIM_DONE_SUFFIX = ("做完了", "完成了", "搞定了", "弄好了", "写完了", "算出来了", "做出来了")
+# 完成语素：出现在**句尾**才算「声称完成」的候选
+_DONE_MARKERS = (
+    "做完了", "做完了啊", "完成了", "好了", "好啦", "搞定", "搞定了", "搞定啦",
+    "弄好了", "弄完了", "完事了", "写完了", "算出来了", "做出来了", "看完了",
+    "看好了", "改好了", "修好了", "做好了", "对了", "行了", "可以了",
+)
+# ⚠️ **裸「好」故意不在表里**：它更常是「好，我这就去做」（答应开始），不是「我做完了」。
+#    放进来会把「好」判成声称完成（而且「你好」剥完剩「你」也是 filler → 误判 True）。
+#    要判「做完了」有「好了 / 好啦 / 做好了」，不需要裸「好」。
+# 按长度降序试：必须先试长的。否则「做好了」先命中「好了」、剩下孤零零一个
+# 「做」被判成「带内容」→ 漏判（R38 给的片段正是栽在这里，实测 '做好了' → False）。
+_DONE_MARKERS_BY_LEN = tuple(sorted(_DONE_MARKERS, key=len, reverse=True))
+# 只有这些东西时，剥完什么都不剩 → 真的是「什么都没贴」
+_FILLER = frozenset("我你他的了啊啦呀吧呢哦嗯哈，。！？!?、~～ 　\t")
+
+# 表情不是正文内容：「做完了👍」是「什么都没贴」，不是「贴了东西」。
+# `_FILLER` 是 frozenset 逐字符判，放不进多字节 emoji，所以在归一化阶段先剔掉。
+_EMOJI_RE = re.compile(
+    "[\U0001F000-\U0001FAFF\U00002600-\U000027BF\U0001F1E6-\U0001F1FF"
+    "\U0000FE0F\U0000200D\U00002B00-\U00002BFF\U00002190-\U000021FF\U00003030\U0000303D]"
+)
+
+
+def _strip_emoji(text: str) -> str:
+    """剔掉 emoji / 变体选择符 / 零宽连接符。它们不是「内容」。"""
+    return _EMOJI_RE.sub("", text or "")
 
 
 def claims_done(text: str) -> bool:
-    """他是不是在**声称这一步做完了**（不带任何内容）。
+    """他是不是在**声称这一步做完了**（且没带任何内容）。
 
-    只认**很短的整句**（≤8 字）且以「做完了」这一类结尾——长句里通常有可核对的现象，
-    不能当「什么都没贴」。带图由调用方另行判断（`has_images`）。
+    判据**不是「多短」，而是「剥掉完成语素和语气词之后还剩不剩东西」**：
 
-    ⚠️ **长度门只有 `<= 8` 这一道**，而且它是唯一一道。
-    初版照抄的写法是「最前面 `len(norm) > 16` + 后缀分支 `len(norm) <= 8`」——
-    后者使前者**永远不可达**（≤8 蕴含 ≤16），把 16 那道门删掉整套测试**一行都不红**
-    （变异实测 rc=0、FAIL=0，是死守卫）。本项目对死守卫的处置是删掉，不是留着骗后来人
-    （同 `TRIM_ORDER` 上方 NEVER_TRIM 的先例），所以这里只留活的那道。
-    相应地，长度断言必须钉在 **7 字 / 9 字** 这种真正交界处；用 17 字的夹具测不出区别。
+      「做完了」        → 剥完什么都不剩 → True（确实什么都没贴）
+      「du=dx 写完了」  → 剥完还剩 "du=dx" → False（带内容，不许拦）
+      「x=2 算出来了」  → 剥完还剩 "x=2"   → False
 
-    代价（已知，写在这里免得下一个人以为是漏写）：9–16 字的「…做完了」**不算**
-    声称完成（例如「第三章的题我做完了」9 字）。取的是「宁可漏判不可误伤」（spec A2）：
-    放宽到 16 会把「我用洛必达法则写完了」这类**带内容**的短句也拦下。
-    要放宽就把 `<= 8` 改大，并同时改 m16_06_gate ③f 的长度断言。
+    长度切不开这两件事：`du=dx 写完了` 7 字带内容，`做好了` 3 字没带。
+    （这是 R38 的根因：初版用「后缀 + ≤8 字」，两个方向都错——既漏判「做好了」
+    这类 3 字说法，又误判「du=dx 写完了」这类 7 字带内容的。）
+
+    带图由调用方另行判断（`has_images`）；长句（>24 字）一律 False，
+    因为长句里通常有可核对的现象。
     """
-    norm = normalize_reply(text)
-    if not norm:
+    norm = _strip_emoji(normalize_reply(text))
+    if not norm or len(norm) > 24:
         return False
-    if norm in CLAIM_DONE_EXACT:
-        return True
-    return any(norm.endswith(suffix) and len(norm) <= 8 for suffix in CLAIM_DONE_SUFFIX)
+
+    rest = norm
+    hit = False
+    changed = True
+    # 完成语素可能叠着（「做完了好了」这种虽然不常见，但剥一次不干净就会误判）
+    while changed:
+        changed = False
+        for marker in _DONE_MARKERS_BY_LEN:
+            if rest.endswith(marker):
+                rest = rest[: -len(marker)]
+                hit = True
+                changed = True
+                break
+    if not hit:
+        return False
+    # 再剥语气词 —— 剥完还剩东西，说明他其实给了内容
+    return all(ch in _FILLER for ch in rest)
 
 
 def note_user_turn(state: TutorState, text: str, *, has_images: bool = False) -> TutorState:

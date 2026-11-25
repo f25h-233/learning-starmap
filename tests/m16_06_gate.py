@@ -93,6 +93,54 @@ s1c, _n1c = run(s1b_held, PASS_BLOCK, marker_verdict="")
 harness.check("受理了就清掉 missed_verifies 连击（1 → 0，不是 1）", s1c.missed_verifies == 0,
               str(s1c.missed_verifies))
 
+print("①c 前置 1 连续两轮 → 必须降级（R38-Minor：`_maybe_degrade` 的第二次夹具）")
+# 缺陷：删掉 `_handle_verify` 里那句 `_maybe_degrade(state, notes)`，m16_03 与 m16_06
+# **都全绿**——m16_03 ⑧b 只喂了一轮（1 < 2，降级永不触发）。
+# 这条路径与 `apply_actions` 开头那条不同：这里是**有 verify 标记但正文缺段**。
+_d1, _dn1 = run(base(), "看起来做得不错，继续。", marker_verdict="通过")
+harness.check("第一轮：missed_verifies = 1，还不降级",
+              _d1.missed_verifies == 1 and _d1.phase == "WAIT_FEEDBACK",
+              f"{_d1.missed_verifies}/{_d1.phase}")
+_d2, _dn2 = run(_d1, "继续往下吧。", marker_verdict="通过")
+harness.check("第二轮：missed_verifies = 2", _d2.missed_verifies == 2, str(_d2.missed_verifies))
+harness.check("第二轮：降级为 DEGRADED（漏标记）",
+              _d2.phase == "DEGRADED" and _d2.degraded_reason == "漏标记",
+              f"{_d2.phase}/{_d2.degraded_reason}")
+harness.check("第二轮：提示写明降级", any("降级" in x for x in _dn2), str(_dn2))
+harness.check("两轮都没有落盘 verify", len(verifies(_d2)) == 0, str(verifies(_d2)))
+
+print("①b 正文与标记打架 → 取更保守的那个（R38-Important）")
+# 缺陷：旧实现 `norm_verdict(action.args.get("verdict") or block["verdict"])` 是
+# **标记优先**。标记说「通过」、正文写「无法判断」→ 落「通过」。
+# 这道闸存在的意义就是「不许假装通过」，两边打架时**相信更悲观的那一侧**。
+_conservative = [
+    ("【核查结果】无法判断\n【原因】看不清", "通过", "无法判断"),   # 标记更激进 → 取正文
+    ("【核查结果】通过\n【原因】x", "不通过", "不通过"),           # 正文更激进 → 取标记
+    ("【核查结果】不通过\n【原因】x", "无法判断", "无法判断"),     # 标记最保守
+    ("【核查结果】通过\n【原因】x", "通过", "通过"),               # 一致 → 通过
+    ("【核查结果】不通过\n【原因】x", "不通过", "不通过"),         # 一致 → 不通过
+]
+for _body, _marker, _want in _conservative:
+    _s, _n = run(base(), _body, marker_verdict=_marker)
+    harness.check(f"正文/标记不一致时取保守：{_body[:9]}… + 标记={_marker} → {_want}",
+                  (tutor.verdict_for(_s) or {}).get("verdict") == _want,
+                  str(tutor.verdict_for(_s)))
+# 打架且有改动时必须留痕（静默改判是下一个人查不出来的）
+_s_mix, _n_mix = run(base(), "【核查结果】无法判断\n【原因】看不清", marker_verdict="通过")
+harness.check("打架时提示写明「按更保守的那个判」",
+              any("保守" in x for x in _n_mix), str(_n_mix))
+# 一致时**不许**留这条提示（否则它变成噪音，谁也不看）
+_s_same, _n_same = run(base(), PASS_BLOCK, marker_verdict="通过")
+harness.check("一致时不出「保守」提示", not any("保守" in x for x in _n_same), str(_n_same))
+# 标记**没给** verdict 不算「打架」：① 的「正文说了算」必须继续成立。
+# ⚠️ `norm_verdict("")` 返回「无法判断」，若把它当一方参与比较，①会永远被降级。
+_s_empty, _n_empty = run(base(), PASS_BLOCK, marker_verdict="")
+harness.check("标记没给 verdict → 不算打架，按正文判通过",
+              (tutor.verdict_for(_s_empty) or {}).get("verdict") == "通过",
+              str(tutor.verdict_for(_s_empty)))
+harness.check("标记没给 verdict → 不出「保守」提示",
+              not any("保守" in x for x in _n_empty), str(_n_empty))
+
 print("② 前置 2：evidence=none 只能判「无法判断」")
 s2, notes2 = run(base(), PASS_BLOCK, evidence="none", marker_verdict="通过")
 harness.check("被改判无法判断", s2.phase == "DEGRADED", s2.phase)
@@ -126,6 +174,38 @@ s2e, _ = run(base(), PASS_BLOCK, evidence=" NONE ", marker_verdict="通过")
 harness.check("evidence 大小写与空白归一后再判",
               (tutor.verdict_for(s2e) or {}).get("verdict") == "无法判断",
               str(tutor.verdict_for(s2e)))
+
+print("②b evidence 缺省必须是 none，不是 user（R38-Minor）")
+# 缺陷：旧实现 `... or "user"` —— 模型漏写 evidence → 回落 user → 前置 2 永远不触发。
+# 「模型说通过但没说依据」就是**没依据**，不是「有用户工质」。
+_s_omit, _n_omit = run(base(), PASS_BLOCK, evidence="", marker_verdict="通过")
+harness.check("省略 evidence + 通过 → 判无法判断",
+              (tutor.verdict_for(_s_omit) or {}).get("verdict") == "无法判断",
+              str(tutor.verdict_for(_s_omit)))
+harness.check("省略 evidence → 提示出「只能判」", any("只能判" in x for x in _n_omit), str(_n_omit))
+harness.check("省略 evidence → 落盘的 evidence 是 none",
+              (tutor.verdict_for(_s_omit) or {}).get("evidence") == "none",
+              str(tutor.verdict_for(_s_omit)))
+# 不认识的值（中文「无」/ 乱写）也一律 none —— 白名单之外全部按「没依据」
+for _weird in ("无", "没有", "user_artifact", "???", "NONE ", " None"):
+    _sw, _ = run(base(), PASS_BLOCK, evidence=_weird, marker_verdict="通过")
+    harness.check(f"evidence={_weird!r} → 归一为 none 并判无法判断",
+                  (tutor.verdict_for(_sw) or {}).get("verdict") == "无法判断",
+                  str(tutor.verdict_for(_sw)))
+# 白名单内两个值必须**原样**放行（user 是有依据；none 是明确声明没依据）
+_su, _ = run(base(), PASS_BLOCK, evidence="user", marker_verdict="通过")
+harness.check("evidence=user → 照常判通过", (tutor.verdict_for(_su) or {}).get("verdict") == "通过",
+              str(tutor.verdict_for(_su)))
+# 大小写归一：`USER` 是真有依据，**不许**被白名单当成乱写降级成 none。
+# （这条也是 `.lower()` 的唯一可观察差异——"NONE" 两种写法都归一成 none。）
+_su_up, _ = run(base(), PASS_BLOCK, evidence="USER", marker_verdict="通过")
+harness.check("evidence=USER（大写）仍算 user，照常判通过",
+              (tutor.verdict_for(_su_up) or {}).get("verdict") == "通过",
+              str(tutor.verdict_for(_su_up)))
+_sn, _ = run(base(), PASS_BLOCK, evidence="none", marker_verdict="无法判断")
+harness.check("evidence=none → 判无法判断（明确声明没依据，走正常路径）",
+              (tutor.verdict_for(_sn) or {}).get("verdict") == "无法判断",
+              str(tutor.verdict_for(_sn)))
 
 print("③ 前置 3：只说「做完了」没贴东西 → 不能判通过（判据 claims_done）")
 s3, notes3 = run(base_failed(2), PASS_BLOCK, user_text="做完了", marker_verdict="通过")
@@ -208,31 +288,42 @@ for text in ("做完了", "完成了", "好了", "搞定了", "我做出来了")
     harness.check(f"「{text}」给了「先要东西」的提示", any("先要东西" in x for x in _n),
                   f"{text} → {_n}")
 
-# ── claims_done 纯函数：两侧都要（词表 / 后缀 / 长度上限） ──
-for text in ("做完了", "做完了。", "我做完了", "都做完了", "完成了", "搞定了",
-             "弄好了", "写完了", "算出来了", "做出来了", "终于做完了", "这道题我做完了"):
+# ── claims_done 纯函数：**按内容判，不按长度判**（controller 的 11 条逐字表） ──
+# 缺陷（R38）：旧实现是「后缀匹配 + ≤8 字」，长度切不开「声称完成」与「带内容」——
+#   「du=dx 写完了」7 字带内容（误判成 True）、「做好了」3 字没带（漏判成 False）。
+# 新判据：**剥掉完成语素与语气词之后，还剩不剩东西**。
+for text, want in [
+    ("做好了", True), ("弄完了", True), ("完事了", True), ("搞定啦", True), ("做完了👍", True),
+    ("du=dx 写完了", False), ("x=2 算出来了", False), ("我做完了第一步", False),
+    ("我用洛必达法则写完了", False), ("", False), ("。。。", False),
+]:
+    harness.check(f"claims_done({text!r}) == {want}", tutor.claims_done(text) == want,
+                  f"实际 {tutor.claims_done(text)}")
+
+# 再补两侧：常见说法要认（左），带一点点内容就不许认（右）。
+for text in ("做完了", "做完了。", "我做完了", "完成了", "搞定了", "弄好了",
+             "写完了", "算出来了", "做出来了", "可以了", "对了", "行了", "做好了！"):
     harness.check(f"claims_done(「{text}」) 为真", tutor.claims_done(text) is True,
                   str(tutor.claims_done(text)))
-for text in ("还是不行", "du=dx 写出来了", "我把 u=x+1 代进去了，现在式子是 u^2-1",
-             "不会", "", "。。。", "我卡在第三步，报错是 NameError"):
-    harness.check(f"claims_done(「{text[:12]}」) 为假", tutor.claims_done(text) is False,
+# 裸「好」**必须是 False**：它更常是「好，我这就去做」（答应开始），不是「我做完了」。
+# 放进完成语素表会让「好」和「你好」都被判成声称完成（后者的「你」是 filler）。
+harness.check("裸「好」不算声称完成（答应开始 ≠ 做完了）", tutor.claims_done("好") is False,
+              str(tutor.claims_done("好")))
+harness.check("「你好」也不算（剥完剩「你」是 filler，若裸「好」进表就会误判）",
+              tutor.claims_done("你好") is False, str(tutor.claims_done("你好")))
+for text in ("还是不行", "不会", "我卡在第三步，报错是 NameError", "答案应该是 2",
+             "我把 u=x+1 代进去了，现在式子是 u^2-1", "我做完了第一步", "第一步 OK 了",
+             "做完了，但是结果不对"):
+    harness.check(f"claims_done(「{text[:14]}」) 为假", tutor.claims_done(text) is False,
                   str(tutor.claims_done(text)))
-# 长度门必须钉在**真正生效的那条边界**上（`<= 8`）。
-# ⚠️ 别用「超长句」当夹具：17 字和 9 字都过不了 8 那道门，两者**测不出区别**——
-#    初版就是这样，把长度门拆掉也不红（变异实测）。两侧都要紧贴边界：
-harness.check("7 字以内且以「做完了」结尾 → 算（边界内侧）",
-              tutor.claims_done("这道题我做完了") is True,
-              str(tutor.claims_done("这道题我做完了")))
-harness.check("9 字（越过 8）→ 不算（边界外侧，长句里通常有可核对的现象）",
-              tutor.claims_done("第三章的题我做完了") is False,
-              str(tutor.claims_done("第三章的题我做完了")))
-harness.check("超长句也不算", tutor.claims_done("我把这一整章后面的所有练习都从头到尾认真做完了") is False,
-              str(tutor.claims_done("我把这一整章后面的所有练习都从头到尾认真做完了")))
-# 精确匹配那一支的最长成员只有 5 字 → 长度门只可能落在后缀支上。
-# 这钉的是「9 字规则确实来自后缀支的长度门」，不是来自某个意外命中的精确词。
-harness.check("精确词表最长成员 ≤ 8（长度门只作用于后缀支）",
-              max(len(x) for x in tutor.CLAIM_DONE_EXACT) <= 8,
-              str(max(len(x) for x in tutor.CLAIM_DONE_EXACT)))
+# 长句一律不算：>24 字通常有可核对的现象。
+# ⚠️ 夹具必须**只有长度门能挡**：整句剥完只剩语气词（内容门放行），靠 24 字那道才拦住。
+#    用普通长句（含内容）当夹具是空断言——剥完有内容，删掉长度门也照样 False。
+_FILLER_ONLY_LONG = "我" * 23 + "做完了"      # 26 字；剥掉「做完了」只剩 23 个「我」
+harness.check("夹具确实只有长度门能挡（剥完只剩语气词）", len(tutor.normalize_reply(_FILLER_ONLY_LONG)) > 24,
+              str(len(tutor.normalize_reply(_FILLER_ONLY_LONG))))
+harness.check("超过 24 字的长句不算（即使剥完只剩语气词）",
+              tutor.claims_done(_FILLER_ONLY_LONG) is False, str(tutor.claims_done(_FILLER_ONLY_LONG)))
 
 print("④ 前置 3 的反方向：贴了图就可以判通过")
 # ⚠️ 夹具必须用**会触发 claims_done** 的句子，否则 has_images 这一侧测不到任何东西
@@ -260,7 +351,10 @@ s5_held.fails[s5_held.step_key] = 2          # 从 2 起，才测得出「被拒
 s6, notes6 = run(s5_held, PASS_BLOCK.replace("通过", "不通过", 1), marker_verdict="不通过",
                  user_text="我改了，再核一次", seq=10)
 harness.check("同一 seq 再判被拒", len(verifies(s6)) == 1, str(verifies(s6)))
-harness.check("提示写明", any("新给的东西" in n for n in notes6), str(notes6))
+# 同一 seq 会被 **4a（一条消息只落一次）** 先挡住；4b 的「新给的东西」文案在
+# seq 更小的情况下给出（⑤b 的对照组正是那条路径）。两条都是「拒绝」，都算对。
+harness.check("提示写明（4a 或 4b 的拒绝理由）",
+              any(("新给的东西" in n) or ("只能落一次判定" in n) for n in notes6), str(notes6))
 # 被拒 ≠ 什么都发生了：相位、失败计数、missed_verifies 一个都不许动
 harness.check("被拒时相位不动（还是上一轮的 VERIFY）", s6.phase == "VERIFY", s6.phase)
 harness.check("被拒时不记失败（2 → 2，不是 3）", s6.fail_count() == 2, str(s6.fails))
@@ -304,6 +398,68 @@ except Exception as exc:  # noqa: BLE001
 harness.check("坏 seq 不炸", crashed == "", crashed)
 harness.check("坏 seq 当作 0 → 新核查照常落盘", s_dirty is not None and len(verifies(s_dirty)) == 2,
               str([e.get("seq") for e in verifies(s_dirty)]) if s_dirty else "—")
+
+print("⑤c 步身份：plan 换板块 = 新的一步，不许就地改写（R38-缺陷 2）")
+# 缺陷：`step_key = 板块#序号`。同一轮 verify 不通过 → plan step=1 换了【当前板块】
+# → verify 通过，三条 seq 全相同；旧实现就地改写 steps[0]，`B#1` 与 `A#1` 是两个 key
+# 但**步号没变**，第二条 verify 照样落盘（前置 4 被绕过）。
+# 更糟的是计划受理锁：板块改成 B、标准却仍锁着 A 的 sA → 一个自相矛盾的步。
+_identity = tutor.TutorState(
+    phase="WAIT_FEEDBACK", steps=[tutor.Step(section="A", standard="sA")], current=0)
+_v1, _n1 = run(_identity, "【核查结果】不通过\n【原因】错了", marker_verdict="不通过",
+               user_text="du=dx 写出来了", seq=7)
+harness.check("第 1 步判不通过", (_v1.phase, _v1.step_key) == ("WAIT_FEEDBACK", "A#1"),
+              f"{_v1.phase}/{_v1.step_key}")
+STEP_B = "【当前板块】B\n【本步目标】gB\n【请执行】aB\n【合格标准】sB"
+_p, _np = tutor.apply_actions(_v1, [tutor.Action("plan", {"step": "1"})], text=STEP_B,
+                              user_text="继续", has_images=False, seq=8, cfg=cfg)
+# ⚠️ 取值全部用安全访问：断言失败时**不许抛 IndexError 把后面整套测试打断**
+#    （T5-R28 的教训：CRASH 会让后面的断言一条都不执行，看起来像「没测」）。
+_new = _p.steps[1] if len(_p.steps) > 1 else None
+harness.check("换板块 → 追加为新的一步（不是就地改写）",
+              len(_p.steps) == 2 and _p.current == 1, f"{len(_p.steps)}/{_p.current}")
+harness.check("新步的板块是 B 且标准是 sB（没被上一块的锁污染）",
+              _new is not None and (_new.section, _new.standard) == ("B", "sB"),
+              str((_new.section, _new.standard)) if _new else "没有第 2 步")
+harness.check("老那一步原样保留（A#1 的核查历史不成了孤儿）",
+              (_p.steps[0].section, _p.steps[0].standard) == ("A", "sA"),
+              str((_p.steps[0].section, _p.steps[0].standard)))
+harness.check("新步 key 是 B#2", _p.step_key == "B#2", _p.step_key)
+# 同一板块、同一序号重报 → 仍然是**同一步**（锁继续生效，不许每次都追加）
+_same, _nsame = tutor.apply_actions(_p, [tutor.Action("plan", {"step": "2"})],
+                                    text=STEP_B.replace("sB", "sB 改过的"),
+                                    user_text="继续", has_images=False, seq=9, cfg=cfg)
+harness.check("同板块重报不追加（还是 2 步）", len(_same.steps) == 2, str(len(_same.steps)))
+harness.check("同板块重报 → 锁仍生效（标准还是 sB）", _same.steps[1].standard == "sB",
+              _same.steps[1].standard)
+harness.check("新步上没有旧结论（B#2 是干净的）", tutor.verdict_for(_p, "B#2") is None,
+              str(tutor.verdict_for(_p, "B#2")))
+# ⚠️ 换板块之后 `verdict_for(B#2)` 是 None（新步没有旧结论），所以**逐 step 的前置 4
+#    挡不住第二份判定**。R38 要求的「同一轮第二条 verify 必须被拒」由**前置 4a**
+#    （一条用户消息只落一次判定）满足——两者分工不同，见 task-6-report.md §9-2。
+
+print("⑤d 同一轮多条判定：一条用户消息只落一次（R38-缺陷 2 的字面场景）")
+# R38 的实测形态：**同一轮**（同 seq）里 `verify 不通过` → `plan` 换板块 → `verify 通过`。
+# 三条 seq 全是 7。换板块后 B#2 是新步、逐 step 规则挡不住，但一条 user 消息
+# 不可能承载两份新证据——4a 挡住第二份。
+_same_turn = tutor.TutorState(
+    phase="WAIT_FEEDBACK", steps=[tutor.Step(section="A", standard="sA")], current=0)
+_batch = [
+    tutor.Action("verify", {"verdict": "不通过", "evidence": "user"}),
+    tutor.Action("plan", {"step": "1"}),
+    tutor.Action("verify", {"verdict": "通过", "evidence": "user"}),
+]
+_text = STEP_B + "\n【核查结果】通过\n【原因】y"
+_st, _nst = tutor.apply_actions(_same_turn, _batch, text=_text, user_text="du=dx 写出来了",
+                                has_images=False, seq=7, cfg=cfg)
+_stv = [(e.get("step"), e.get("verdict")) for e in verifies(_st)]
+harness.check("同一轮只落第一条判定（不通过）", _stv == [("A#1", "不通过")], str(_stv))
+harness.check("第二份判定不认，提示写明",
+              any("只能落一次判定" in x for x in _nst), str(_nst))
+# 不该拒的那一侧：**不同轮**（seq 不同）当然可以再判
+_next_turn, _ = run(_p, PASS_BLOCK, seq=9)
+harness.check("下一轮（新 seq）照常能判", len(verifies(_next_turn)) == 2,
+              str([(e.get("step"), e.get("seq")) for e in verifies(_next_turn)]))
 
 print("⑤b 回退之后同一步可以重判（旧结论已作废，seq 不再比较）")
 # T6 特别提醒的那个交互：`verdict_for` 读的是 `effective_events`，
