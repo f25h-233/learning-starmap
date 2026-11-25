@@ -721,20 +721,61 @@ def _handle_back(state, action, *, seq, notes, **_kw) -> None:
 
 
 def _handle_verify(state, action, *, text, user_text, has_images, seq, notes, **_kw) -> None:
-    """落盘一次核查结论。四条硬前置在 T6 加满；这里先立第 1 条（spec M1.6-5）。"""
+    """落盘一次核查结论。**四条硬前置全在这里**（spec M1.6-5 / DSH B3）。
+
+    这四条是「不许假装通过」的物理实现。对标项目的实测：
+    5 个会话里应该核查的只核查了 1 次——所以这道闸必须硬。
+
+    **顺序就是优先级**，改动顺序等于改产品语义：
+      1. 正文没有【核查结果】段 → 不受理（连落盘都没有，谈不上判断）
+      2. `evidence=none` → 只能「无法判断」（这一步本来就没有可核查的东西）
+      3. 零信息回复 + 没图 → 不能「通过」（他说做完了，但什么都没拿出来）
+      4. 同一步重复核查 → 必须引用**更新的**证据（`seq` 更大）
+
+    第 3 条**复用 `is_no_info`**（M1.6-6 的共享判据），不许在这里另写一份词表：
+    spec 把 M1.6-5 与 M1.6-6 定义成同一个判据的两个用法，两份实现必然漂移。
+    ⚠️ 已知缺口：`is_no_info("做完了")` 目前是 False（那是「零信息**反馈**」判据，
+    收的是「不行 / 不会 / 没反应」这类句子）——所以用户只打「做完了」四个字时
+    这道闸**拦不住**。要不要把「做完了」并进词表要 controller 拍板（那会同时改变
+    M1.6-6 的失败计数与 M2-7 的 gate_attempt 判分），见 task-6-report.md §5-1。
+    """
     block = parse_verify_block(text)
     if block is None:
-        # 硬前置 1：marker 说「通过」，但正文里没有【核查结果】段 → 不受理
+        # 硬前置 1：标记说要核查，正文却没有【核查结果】段
         notes.append("正文里没有【核查结果】，这次判定不落盘，本步不算核查。")
         state.missed_verifies += 1
         _maybe_degrade(state, notes)
         return
+
     verdict = norm_verdict(action.args.get("verdict") or block["verdict"])
+    evidence = (action.args.get("evidence") or "").strip().lower() or "user"
     key = state.step_key
+
+    # 硬前置 2：证据来源是 none → 这一步本来就没有可核查的东西。
+    # 「不通过」也一并改判：没证据时不等于「你没做对」，记失败会误伤（spec A2：宁可漏判不可误伤）。
+    if evidence == "none" and verdict != "无法判断":
+        notes.append("本步没有可核查的证据（evidence=none），只能判「无法判断」。")
+        verdict = "无法判断"
+
+    # 硬前置 3：他说做完了，但这一轮什么都没贴（带图不算零信息，那是 M1.6-6 的坑二）
+    if verdict == "通过" and not has_images and is_no_info(user_text):
+        notes.append("他只说了「做完了」而没贴任何东西，不能判通过。先要东西。")
+        verdict = "无法判断"
+
+    # 硬前置 4：同一步重复核查必须引用新证据。
+    # `prev` 走 `effective_events`：回退之后的旧结论已作废 → 返回 None → 允许重判
+    # （回退本来就是为了「重新核」）。所以这条闸不能绕过 `back`，也不会被 `back` 卡死。
+    # ⚠️ `_safe_int` 而不是裸 `int()`：`events` 来自 message.meta_json（历史数据），
+    #    一个 `"seq": "第三"` 就会让每次核查 500（T3-R20 为同一原因加的兜底）。
+    prev = verdict_for(state, key)
+    if prev is not None and seq <= _safe_int(prev.get("seq"), 0):
+        notes.append("同一步重复核查必须基于这一轮新给的东西，不能凭记忆重判。")
+        return
+
     _append(state, "verify", seq=seq, step=key, verdict=verdict,
-            evidence=(action.args.get("evidence") or "").strip() or "user",
-            reason=block["reason"][:400])
+            evidence=evidence, reason=block["reason"][:400])
     state.missed_verifies = 0
+
     if verdict == "无法判断":
         state.phase = "DEGRADED"
         state.degraded_reason = "无法判断"
