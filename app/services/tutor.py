@@ -752,13 +752,21 @@ def _handle_verify(state, action, *, text, user_text, has_images, seq, notes, **
     key = state.step_key
 
     # 硬前置 2：证据来源是 none → 这一步本来就没有可核查的东西。
-    # 「不通过」也一并改判：没证据时不等于「你没做对」，记失败会误伤（spec A2：宁可漏判不可误伤）。
+    # spec 说「判通过/不通过都拒」，所以「不通过」也一并改判。
+    # **为什么改判之后不记失败**（不是漏写）：`evidence=none` 意味着这一步**根本没有可核查
+    # 的对象**，判「不通过」等于说「你没做对」——那是替一个没被检查过的步骤记账。
+    # spec A2「宁可漏判不可误伤」：多问一句的代价是模型再问一句；错记一次失败的代价是
+    # 阈值提前到达、用户被推去「跳过 / 换目标」。改判为「无法判断」后自然走 DEGRADED，不记失败。
     if evidence == "none" and verdict != "无法判断":
         notes.append("本步没有可核查的证据（evidence=none），只能判「无法判断」。")
         verdict = "无法判断"
 
-    # 硬前置 3：他说做完了，但这一轮什么都没贴（带图不算零信息，那是 M1.6-6 的坑二）
-    if verdict == "通过" and not has_images and is_no_info(user_text):
+    # 硬前置 3：他说做完了，但这一轮什么都没贴。
+    # ⚠️ 判据是 `claims_done`（声称完成）而**不是** `is_no_info`（零信息求助）——
+    #    后者不含「做完了」，用它会漏掉最常见的场景（学生打完「做完了」就点了发送）。
+    #    两个判据对应两件事，谁合并谁就把「做完了」错记成一次失败（见 CLAIM_DONE 段注释）。
+    #    带图不算「什么都没贴」：`has_images` 由调用方给（`note_user_turn` 的坑二同理）。
+    if verdict == "通过" and not has_images and claims_done(user_text):
         notes.append("他只说了「做完了」而没贴任何东西，不能判通过。先要东西。")
         verdict = "无法判断"
 
@@ -845,6 +853,52 @@ def is_no_info(text: str) -> bool:
     if norm in NO_INFO_EXACT:
         return True
     return any(norm.startswith(prefix) and len(norm) <= 8 for prefix in NO_INFO_PREFIX)
+
+
+# ── 「声称完成」判据（M1.6-5 硬前置 3 的专用判据） ────────────────────
+#
+# 与 `is_no_info` 是**两件事**：
+#   is_no_info     = 「零信息**求助**」（不行 / 不会 / 没反应）→ 计入失败计数（M1.6-6）
+#   claims_done    = 「**声称完成**」（做完了 / 好了 / 搞定了）→ 只是「他没贴东西」，不计失败
+# 混用会让「做完了」被记成一次失败，那是错的：他没说自己失败，他说自己做成了。
+#
+# 为什么必须拆（2026-11-25 实测）：`is_no_info("做完了")` 是 False——它的词表是
+# **求助**词，而 spec M1.6-5 行 3 说的是**申报完成**。旧实现拿前者当后者用，
+# 于是「学生打完『做完了』就点发送」这个**最常见的反馈**永远进不了前置 3，
+# spec 写死的那道闸在真实对话里从不响。
+CLAIM_DONE_EXACT = frozenset({
+    "做完了", "做完了啊", "做完了呢", "我做完了", "都做完了",
+    "完成了", "我完成了", "好了", "好了啊", "弄好了", "我弄好了",
+    "搞定", "搞定了", "我搞定了", "做出来了", "我做出来了",
+    "算出来了", "我算出来了", "写完了", "我写完了", "看完了",
+})
+CLAIM_DONE_SUFFIX = ("做完了", "完成了", "搞定了", "弄好了", "写完了", "算出来了", "做出来了")
+
+
+def claims_done(text: str) -> bool:
+    """他是不是在**声称这一步做完了**（不带任何内容）。
+
+    只认**很短的整句**（≤8 字）且以「做完了」这一类结尾——长句里通常有可核对的现象，
+    不能当「什么都没贴」。带图由调用方另行判断（`has_images`）。
+
+    ⚠️ **长度门只有 `<= 8` 这一道**，而且它是唯一一道。
+    初版照抄的写法是「最前面 `len(norm) > 16` + 后缀分支 `len(norm) <= 8`」——
+    后者使前者**永远不可达**（≤8 蕴含 ≤16），把 16 那道门删掉整套测试**一行都不红**
+    （变异实测 rc=0、FAIL=0，是死守卫）。本项目对死守卫的处置是删掉，不是留着骗后来人
+    （同 `TRIM_ORDER` 上方 NEVER_TRIM 的先例），所以这里只留活的那道。
+    相应地，长度断言必须钉在 **7 字 / 9 字** 这种真正交界处；用 17 字的夹具测不出区别。
+
+    代价（已知，写在这里免得下一个人以为是漏写）：9–16 字的「…做完了」**不算**
+    声称完成（例如「第三章的题我做完了」9 字）。取的是「宁可漏判不可误伤」（spec A2）：
+    放宽到 16 会把「我用洛必达法则写完了」这类**带内容**的短句也拦下。
+    要放宽就把 `<= 8` 改大，并同时改 m16_06_gate ③f 的长度断言。
+    """
+    norm = normalize_reply(text)
+    if not norm:
+        return False
+    if norm in CLAIM_DONE_EXACT:
+        return True
+    return any(norm.endswith(suffix) and len(norm) <= 8 for suffix in CLAIM_DONE_SUFFIX)
 
 
 def note_user_turn(state: TutorState, text: str, *, has_images: bool = False) -> TutorState:

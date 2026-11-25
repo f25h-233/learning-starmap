@@ -4,16 +4,18 @@
 
 每条前置都有「该拒」与「不该拒」两侧断言——只测一侧等于没测（T3-R19 / T5-R34 的教训）。
 
-相对 brief 的四处修正（见 task-6-report.md §5）：
+**前置 3 的判据是 `claims_done`（声称完成），不是 `is_no_info`（零信息求助）。**
+原 brief 写的是后者，但 `is_no_info("做完了")` 实测是 **False**（它的词表收的是
+「不行 / 不会 / 没反应」这类**求助**），于是「学生打完『做完了』就点发送」这个
+**最常见的场景**在旧实现下永远不触发。controller 2026-11-25 裁定拆成两个判据：
+两个概念本来是两件事，混用会让「做完了」被 M1.6-6 记成一次**失败**（他没说失败，他说做成了）。
+详见 task-6-report.md §8。
 
-  * ③ brief 的夹具是 `user_text="做完了"`，但 `is_no_info("做完了")` 实测是 **False**
-    （共享判据的否定词表里没有「做完了」——那是 M1.6-6 的「零信息反馈」判据，
-    收的是「不行 / 不会 / 没反应」这类句子）。计划 §6 已裁定「两处措辞对不上时
-    以 `is_no_info` 为准并在报告里指出」→ 夹具换成真零信息句「还是不行」，
-    另用 ③e 把这个措辞缺口钉成事实（不是产品行为的背书）。
+相对 brief 的其余修正：
+
   * ⑦ brief 用「判不通过之后 advance」测 `_handle_advance` 的记录检查，但判不通过后
     相位是 `WAIT_FEEDBACK`，而 `PHASE_ACTIONS["WAIT_FEEDBACK"]` **不含 advance**
-    → 被拒理由是相位、不是记录（T3-R12-偏差 1 同型）。拆成 ⑦a（真实路径）
+    → 被拒理由是相位、不是记录（T3-R12-偏差 1 同型）。拆成 ⑦（真实路径）
     + ⑦b（手工 VERIFY 态分别喂 不通过 / 无法判断 / 通过，钉住记录检查本身）。
   * ⑥ / ④ 补上「不该锁」「带图就该放行」的另一侧。
   * ⑨ 补 HTTP 端到端：这四条闸若在装配层没接到 `user_text` / `has_images`，
@@ -125,8 +127,8 @@ harness.check("evidence 大小写与空白归一后再判",
               (tutor.verdict_for(s2e) or {}).get("verdict") == "无法判断",
               str(tutor.verdict_for(s2e)))
 
-print("③ 前置 3：说做完了没贴东西 → 不能判通过（复用 is_no_info）")
-s3, notes3 = run(base_failed(2), PASS_BLOCK, user_text="还是不行", marker_verdict="通过")
+print("③ 前置 3：只说「做完了」没贴东西 → 不能判通过（判据 claims_done）")
+s3, notes3 = run(base_failed(2), PASS_BLOCK, user_text="做完了", marker_verdict="通过")
 harness.check("被改判无法判断",
               (tutor.verdict_for(s3) or {}).get("verdict") == "无法判断",
               str(tutor.verdict_for(s3)))
@@ -139,25 +141,26 @@ s3b, _ = run(base(), PASS_BLOCK, user_text="du=dx 写出来了", marker_verdict=
 harness.check("给了东西 → 判通过",
               s3b.phase == "VERIFY" and (tutor.verdict_for(s3b) or {}).get("verdict") == "通过",
               f"{s3b.phase} / {tutor.verdict_for(s3b)}")
-# 长回复（is_no_info 的「长回复一律不算」分支）也必须放行
+# 长回复（claims_done 的「长句不算」分支）也必须放行
 s3b2, _ = run(base(), PASS_BLOCK,
               user_text="我把 u=x+1 代进去了，现在式子是 u^2-1", marker_verdict="通过")
-harness.check("长回复不算零信息 → 通过",
+harness.check("长句不算「声称完成」→ 通过",
               (tutor.verdict_for(s3b2) or {}).get("verdict") == "通过",
               str(tutor.verdict_for(s3b2)))
-# 零信息只挡「通过」：判「不通过」时不挡（学生说「不行」本身就是失败的证据，
-# M1.6-6 也把它计入失败）。把这条写成断言，防有人把条件放宽成「零信息就不许有任何结论」。
+# 声称完成只挡「通过」：判「不通过」时不挡。把这条写成断言，
+# 防有人把条件放宽成「声称完成就不许有任何结论」。
 s3c, _ = run(base(), PASS_BLOCK.replace("通过", "不通过", 1),
-             user_text="还是不行", marker_verdict="不通过")
-harness.check("零信息不挡「不通过」",
+             user_text="做完了", marker_verdict="不通过")
+harness.check("声称完成不挡「不通过」",
               (tutor.verdict_for(s3c) or {}).get("verdict") == "不通过",
               str(tutor.verdict_for(s3c)))
 
-print("③d 判据必须是 is_no_info 本身（没有第二份实现）")
-# 把共享判据换成一个「什么都算零信息」的哨兵：如果前置 3 偷偷用了自己的一份词表，
-# 这条会绿、下面的断言会红——它测的是「调用关系」，不是文案。
+print("③d 判据必须是 claims_done 本身（不是 is_no_info 的转调）")
+# 哨兵测的是「调用关系」，不是文案：前置 3 若绕开 claims_done 自己判断，
+# 这条会红。**这条不可替换成行为断言**——「行为等价的第二份实现」只有它能抓
+# （§3 的变异「等价第二份实现」实测：行为断言全绿，只有这两条红）。
 calls: list[str] = []
-_real_no_info = tutor.is_no_info
+_real_claims_done = tutor.claims_done
 
 
 def _sentinel(text):
@@ -165,31 +168,76 @@ def _sentinel(text):
     return True
 
 
-tutor.is_no_info = _sentinel
+tutor.claims_done = _sentinel
 try:
     s3d, _ = run(base(), PASS_BLOCK, user_text="随便什么话都不算信息", marker_verdict="通过")
 finally:
-    tutor.is_no_info = _real_no_info
-harness.check("前置 3 真的调了 is_no_info，且参数是 user_text（不是模型正文）",
+    tutor.claims_done = _real_claims_done
+harness.check("前置 3 真的调了 claims_done，且参数是 user_text（不是模型正文）",
               calls == ["随便什么话都不算信息"], str(calls))
 harness.check("它返回 True 时「通过」被拦下",
               (tutor.verdict_for(s3d) or {}).get("verdict") == "无法判断",
               str(tutor.verdict_for(s3d)))
 
-print("③e 措辞缺口：spec 说「做完了」，共享判据不认（见 task-6-report.md §5-1）")
-# 这不是在给产品行为背书，是把「为什么 ③ 的夹具不叫『做完了』」钉成**可见的事实**。
-# spec M1.6-5 行 3 的括号定义是 `is_no_info(user_text)`，而 is_no_info 收的是
-# 「不行 / 不会 / 没反应」——「做完了」不在里面。计划 §6 的裁定是「以 is_no_info 为准
-# 并在报告里指出」，所以实现按 is_no_info 走，缺口写进报告而不是偷偷扩词表。
-#
-# ⚠️ 谁要往 NO_INFO_EXACT 里加「做完了」，这条会红——**别把它当回归修掉**：
-#    那次改动会同时改变 M1.6-6 的失败计数与 M2-7 的 gate_attempt 判分，
-#    必须 controller 拍板；拍板之后把这里改成 `is True` 即可。
-harness.check("is_no_info('做完了') 目前是 False（措辞缺口待裁决，不是回归）",
+print("③e 两个判据互不越界（拆分的全部意义）")
+# 这是本次修法的**核心不变量**：`is_no_info` 管「零信息求助」并计入失败计数（M1.6-6），
+# `claims_done` 管「声称完成」且**不计失败**。谁把它们并回一个，产品语义就歪了：
+# 「做完了」被记成一次失败（他没说失败，他说做成了），或者「还是不行」被当成完成申报。
+harness.check("claims_done('做完了') 为真", tutor.claims_done("做完了") is True,
+              str(tutor.claims_done("做完了")))
+harness.check("is_no_info('做完了') 仍是 False（没被改词表）",
               tutor.is_no_info("做完了") is False, str(tutor.is_no_info("做完了")))
+harness.check("claims_done('还是不行') 为假（求助不是完成申报）",
+              tutor.claims_done("还是不行") is False, str(tutor.claims_done("还是不行")))
+harness.check("is_no_info('还是不行') 仍为真（M1.6-6 的契约没动）",
+              tutor.is_no_info("还是不行") is True, str(tutor.is_no_info("还是不行")))
+# ⚠️ 行为层的代价，明写出来（见 task-6-report.md §8-C1）：
+#    拆分之后「还是不行 + 模型判通过」**不再**被前置 3 拦（旧实现靠 is_no_info 会拦）。
+#    这一侧不假设是对是错，只把它钉成可见事实，等 controller 裁决。
+s3e, _ = run(base(), PASS_BLOCK, user_text="还是不行", marker_verdict="通过")
+harness.check("【已知代价】「还是不行」+ 通过 现在不再被前置 3 拦",
+              (tutor.verdict_for(s3e) or {}).get("verdict") == "通过",
+              str(tutor.verdict_for(s3e)))
+
+print("③f 前置 3 的真实场景：只打「做完了」（controller 点名的漏）")
+for text in ("做完了", "完成了", "好了", "搞定了", "我做出来了"):
+    _s, _n = run(base(), PASS_BLOCK, user_text=text, marker_verdict="通过")
+    harness.check(f"「{text}」被拦成无法判断",
+                  (tutor.verdict_for(_s) or {}).get("verdict") == "无法判断",
+                  f"{text} → {(tutor.verdict_for(_s) or {}).get('verdict')}")
+    harness.check(f"「{text}」给了「先要东西」的提示", any("先要东西" in x for x in _n),
+                  f"{text} → {_n}")
+
+# ── claims_done 纯函数：两侧都要（词表 / 后缀 / 长度上限） ──
+for text in ("做完了", "做完了。", "我做完了", "都做完了", "完成了", "搞定了",
+             "弄好了", "写完了", "算出来了", "做出来了", "终于做完了", "这道题我做完了"):
+    harness.check(f"claims_done(「{text}」) 为真", tutor.claims_done(text) is True,
+                  str(tutor.claims_done(text)))
+for text in ("还是不行", "du=dx 写出来了", "我把 u=x+1 代进去了，现在式子是 u^2-1",
+             "不会", "", "。。。", "我卡在第三步，报错是 NameError"):
+    harness.check(f"claims_done(「{text[:12]}」) 为假", tutor.claims_done(text) is False,
+                  str(tutor.claims_done(text)))
+# 长度门必须钉在**真正生效的那条边界**上（`<= 8`）。
+# ⚠️ 别用「超长句」当夹具：17 字和 9 字都过不了 8 那道门，两者**测不出区别**——
+#    初版就是这样，把长度门拆掉也不红（变异实测）。两侧都要紧贴边界：
+harness.check("7 字以内且以「做完了」结尾 → 算（边界内侧）",
+              tutor.claims_done("这道题我做完了") is True,
+              str(tutor.claims_done("这道题我做完了")))
+harness.check("9 字（越过 8）→ 不算（边界外侧，长句里通常有可核对的现象）",
+              tutor.claims_done("第三章的题我做完了") is False,
+              str(tutor.claims_done("第三章的题我做完了")))
+harness.check("超长句也不算", tutor.claims_done("我把这一整章后面的所有练习都从头到尾认真做完了") is False,
+              str(tutor.claims_done("我把这一整章后面的所有练习都从头到尾认真做完了")))
+# 精确匹配那一支的最长成员只有 5 字 → 长度门只可能落在后缀支上。
+# 这钉的是「9 字规则确实来自后缀支的长度门」，不是来自某个意外命中的精确词。
+harness.check("精确词表最长成员 ≤ 8（长度门只作用于后缀支）",
+              max(len(x) for x in tutor.CLAIM_DONE_EXACT) <= 8,
+              str(max(len(x) for x in tutor.CLAIM_DONE_EXACT)))
 
 print("④ 前置 3 的反方向：贴了图就可以判通过")
-s4, _ = run(base(), PASS_BLOCK, user_text="还是不行", marker_verdict="通过", has_images=True)
+# ⚠️ 夹具必须用**会触发 claims_done** 的句子，否则 has_images 这一侧测不到任何东西
+#    （用「还是不行」的话，删掉 `not has_images` 也照样绿——那是空守卫）。
+s4, _ = run(base(), PASS_BLOCK, user_text="做完了", marker_verdict="通过", has_images=True)
 harness.check("带图 → 判通过",
               s4.phase == "VERIFY" and (tutor.verdict_for(s4) or {}).get("verdict") == "通过",
               f"{s4.phase} / {tutor.verdict_for(s4)}")
@@ -404,12 +452,13 @@ def plan_turn(title: str) -> int:
 
 
 sid = plan_turn("闸门前置3")
-# 用户只回「还是不行」，模型却判「通过」→ 真实路径必须落成「无法判断」
+# **真实场景**（controller 点名的漏）：学生只打「做完了」就点发送，
+# 模型却判「通过」→ 真实路径必须落成「无法判断」。
 harness.set_mock_response(
     settings, "chat",
     "【核查结果】通过\n【原因】看起来对了\n@@TUTOR action=verify verdict=通过 evidence=user",
 )
-resp2 = client.post(f"/api/chat/{sid}/turn", json={"text": "还是不行", "extract": False})
+resp2 = client.post(f"/api/chat/{sid}/turn", json={"text": "做完了", "extract": False})
 harness.check("第二轮 200", resp2.status_code == 200, resp2.text[:200])
 st = tutor.fold(conn, sid)
 harness.check("落库的相位是 DEGRADED", st.phase == "DEGRADED", st.phase)
@@ -423,6 +472,25 @@ harness.check("没有任何 grade=1 的核查证据",
 harness.check("证据里有一条 grade IS NULL 的核查（无法判断）",
               db.scalar(conn, "SELECT COUNT(*) FROM evidence WHERE session_id = ? "
                               "AND kind='tutor_verify' AND grade IS NULL", (sid,), 0) == 1,
+              "")
+
+print("⑨c 真实路径：贴了东西的「通过」必须照常放行（否则这道闸会误伤正常回合）")
+sid3 = plan_turn("闸门放行")
+harness.set_mock_response(
+    settings, "chat",
+    "【核查结果】通过\n【原因】du 换对了\n@@TUTOR action=verify verdict=通过 evidence=user",
+)
+resp4 = client.post(f"/api/chat/{sid3}/turn",
+                    json={"text": "我把 u=x+1 代进去了，du=dx 写出来了", "extract": False})
+harness.check("第二轮 200", resp4.status_code == 200, resp4.text[:200])
+st3 = tutor.fold(conn, sid3)
+harness.check("相位是 VERIFY（没有被误拦）", st3.phase == "VERIFY", st3.phase)
+harness.check("结论是通过",
+              (tutor.verdict_for(st3) or {}).get("verdict") == "通过",
+              str(tutor.verdict_for(st3)))
+harness.check("真实路径上落了 grade=1 的核查证据",
+              db.scalar(conn, "SELECT COUNT(*) FROM evidence WHERE session_id = ? "
+                              "AND kind='tutor_verify' AND grade = 1.0", (sid3,), 0) == 1,
               "")
 
 print("⑨b 真实路径：evidence=none 的「通过」也只能落成无法判断（T12 夹具 B 同场景）")
