@@ -932,29 +932,20 @@ def render_state(state: TutorState, cfg: TutorConfig | None = None) -> str:
 _EVIDENCE_KIND = {"verify": "tutor_verify", "skip": "tutor_skip", "attempt": "tutor_attempt"}
 
 
-def persist(
-    conn,
-    state: TutorState,
-    *,
-    session_id: int,
-    message_id: int | None = None,
-    since: int | None = None,
-) -> int:
-    """把 `events[since or persisted:]` 里该进 evidence 的写成行，返回写了几条。
+def persist(conn, state: TutorState, *, session_id: int, message_id: int | None = None) -> int:
+    """把 `events[persisted:]` 里该进 evidence 的写成行，返回写了几条。
 
     只认 agent 侧的事件（verify / skip / attempt）；plan/advance/back/pause 是编排
     动作，不是证据。**幂等**：靠 state.persisted 水位，同一条事件写不进第二次。
 
-    `since` 是装配层的必要条件，不是可选优化：`message.meta_json` 里的 `tutor`
-    是**本函数跑之前** dump 出来的（evidence 行要 assistant 的 message_id，
-    而那条消息得先落库）。如果 meta 里存的是旧水位，下一轮 `fold` 读回来
-    会把同一条 verify 再写一遍——实测连说三轮就是 2 行证据。
-    所以调用方先把 `state.persisted` 推到 len(events) 再 dump，然后把旧值
-    作为 `since` 传进来。不传时退化成 `state.persisted`（测试与直接调用都走这条）。
+    **写成功之后才推进水位**：先推进再写，写行时抛错会把那批事件永久标记成已写，
+    证据就静默丢了（回退/重试也补不回来）。调用方的顺序因此必须是
+    「落 assistant 消息 → persist → 把推进过的状态 dump 进 meta」；
+    写成「先 dump 再 persist」的话 meta 里是旧水位，下一轮 fold 会重写一遍
+    （实测 3 轮 = 2 行 evidence）。
     """
     written = 0
-    start = state.persisted if since is None else max(0, int(since))
-    for event in state.events[start:]:
+    for event in state.events[state.persisted:]:
         kind = _EVIDENCE_KIND.get(str(event.get("kind") or ""))
         if kind is None:
             continue

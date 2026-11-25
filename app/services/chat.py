@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import mimetypes
 import time
 from pathlib import Path
@@ -172,23 +173,22 @@ def send_turn(
             state, actions, text=result.text, user_text=text,
             has_images=bool(parts), seq=int(user_message["id"]), prereq=prereq, cfg=cfg,
         )
-        # 水位必须在 dump **之前**推进，并把旧值交给 persist。
-        # 反过来的话（brief 原顺序：先 dump 进 meta、再 persist 推进），meta 里存的是
-        # 旧水位 → 下一轮 fold 读回来会把握过的事件再写一遍 evidence（实测 3 轮 = 2 行）。
-        since = new_state.persisted
-        new_state.persisted = len(new_state.events)
+        # 顺序要紧：先落 assistant 消息（evidence 行要它的 id）→ 再写 evidence
+        # （`persist` 内部「先写行、再推进水位」）→ 最后把**已推进**的状态写进 meta。
+        # 反过来（先 dump 进 meta、再 persist）meta 里存的是旧水位，下一轮 fold 读回来
+        # 会把握过的事件再写一遍 evidence（实测 3 轮 = 2 行）。
+        # 也不许「先推进水位再写 evidence」：persist 抛错时那批事件会被永久标记成
+        # 已写，证据就静默丢了。所以 meta 必须是 persist 之后才更新。
         assistant = store.add_message(
             conn, session_id, "assistant", clean or result.text,
             model=result.model, tokens_in=result.tokens_in, tokens_out=result.tokens_out,
-            # ⚠️ 键名只能是 `tutor` / `notes`：`store.latest_tutor_meta` 用
-            #    `meta_json LIKE '%"tutor"%'` 做**子串匹配**，任何名字里带 tutor 的
-            #    其它键（如 tutor_notes）都会让它误命中到没有状态的消息上（R14）。
-            meta={"tutor": new_state.dump(), "notes": notes},
         )
-        tutor.persist(
-            conn, new_state, session_id=session_id,
-            message_id=int(assistant["id"]), since=since,
-        )
+        tutor.persist(conn, new_state, session_id=session_id, message_id=int(assistant["id"]))
+        # ⚠️ 键名只能是 `tutor` / `notes`：`store.latest_tutor_meta` 用
+        #    `meta_json LIKE '%"tutor"%'` 做**子串匹配**，任何名字里带 tutor 的
+        #    其它键（如 tutor_notes）都会让它误命中到没有状态的消息上（R14）。
+        _write_meta(conn, int(assistant["id"]), {"tutor": new_state.dump(), "notes": notes})
+        assistant = store.one(conn, "SELECT * FROM message WHERE id = ?", (int(assistant["id"]),))
         meta = {"notes": notes, "phase": new_state.phase}
     else:
         assistant = store.add_message(
@@ -203,6 +203,26 @@ def send_turn(
         "latency_ms": result.latency_ms,
         "tutor": meta,
     }
+
+
+def _write_meta(conn, message_id: int, extra: dict) -> None:
+    """把 `extra` 并进这条消息已有的 meta_json（不覆盖已有的 reasoning 等键）。
+
+    为什么不直接 `add_message(..., meta=...)`：状态里的水位必须**在 evidence 写成功之后**
+    才落进 meta，而 evidence 行又需要这条 assistant 消息的 id。所以只能分两步：
+    先落消息、再写证据、最后回填 meta。
+    """
+    row = store.one(conn, "SELECT meta_json FROM message WHERE id = ?", (message_id,))
+    try:
+        meta = json.loads((row or {}).get("meta_json") or "{}")
+    except Exception:
+        meta = {}
+    meta.update(extra)
+    with conn:
+        conn.execute(
+            "UPDATE message SET meta_json = ? WHERE id = ?",
+            (json.dumps(meta, ensure_ascii=False), message_id),
+        )
 
 
 def _prereq_for(conn, session: dict, state: tutor.TutorState) -> dict | None:
@@ -304,12 +324,6 @@ def stream_turn(
             state, actions, text=raw, user_text=text,
             has_images=bool(llm_parts), seq=int(user_message["id"]), prereq=None, cfg=cfg,
         )
-        # 水位先进位再 dump，旧值交给 persist（与 send_turn 同一理由，见那边的注释）
-        since = new_state.persisted
-        new_state.persisted = len(new_state.events)
-        # 键名只能是 tutor / notes（R14：latest_tutor_meta 是子串匹配）
-        meta["tutor"] = new_state.dump()
-        meta["notes"] = notes
         tutor_meta = {"notes": notes, "phase": new_state.phase}
     message = store.add_message(
         conn,
@@ -322,10 +336,11 @@ def stream_turn(
         meta=meta,
     )
     if new_state is not None:
-        tutor.persist(
-            conn, new_state, session_id=session_id,
-            message_id=int(message["id"]), since=since,
-        )
+        # 先写 evidence、promote 水位，再回填 meta（理由同 send_turn）
+        tutor.persist(conn, new_state, session_id=session_id, message_id=int(message["id"]))
+        # 键名只能是 tutor / notes（R14：latest_tutor_meta 是子串匹配）
+        _write_meta(conn, int(message["id"]), {"tutor": new_state.dump(), "notes": notes})
+        message = store.one(conn, "SELECT * FROM message WHERE id = ?", (int(message["id"]),))
     indexer.index_message(conn, settings, message)
     yield {
         "type": "done",

@@ -135,6 +135,39 @@ harness.check("历史里本轮 user 没有重复两次",
               sum(1 for m in msgs if m["role"] == "user" and "这一轮的问题" in str(m["content"])) == 1,
               str([m["role"] for m in msgs]))
 
+print("⑤b 连续两轮同句：历史不能被弹掉（if/while 的真守卫）")
+# ⑤ 的夹具只有一条历史 user，而它正是被 pop 的那条 → `if` 和 `while` 两种实现
+# 都只剩 system+user，那条断言测不出区别。这里造「前两轮也是同一句话」。
+sid5 = store.create_session(conn, mid, title="同名")
+for _ in range(2):
+    store.add_message(conn, sid5, "user", "这道题怎么做")
+    store.add_message(conn, sid5, "assistant", "先看条件。")
+msgs2 = chat.build_messages(conn, settings, sid5, "这道题怎么做", state_block=block)
+users = [m for m in msgs2 if m["role"] == "user"]
+harness.check("历史里那两轮 user 都还在（共 3 条）", len(users) == 3, str([str(m["content"])[:20] for m in users]))
+harness.check("本轮在最后一条", str(users[-1]["content"]).endswith("这道题怎么做"),
+              str(users[-1]["content"])[-40:])
+
+# ⚠️ 光靠上面那条**测不出 `if` 和 `while` 的区别**：历史是 user/assistant 交替，
+#    `while` 弹掉最后一条 user 之后下一条是 assistant，自然停下。
+#    真正的区分场景是**历史末尾连着两条 user**——上一轮 assistant 落了空正文，
+#    `_history_for_llm` 会跳过空 content；或者用户连发两条中间没有回复。
+sid6h = store.create_session(conn, mid, title="连发两轮")
+store.add_message(conn, sid6h, "user", "第一问")
+store.add_message(conn, sid6h, "assistant", "")      # 空正文：历史里会被跳过
+store.add_message(conn, sid6h, "user", "第二问")
+# ⚠️ 契约：`build_messages` 假定**本轮 user 已经落库**（send_turn/stream_turn 都是这么调的）。
+#    所以夹具也必须先落「第三问」，否则最后一条历史是「第二问」，被 pop 掉的是它。
+store.add_message(conn, sid6h, "user", "第三问")
+msgs_while = chat.build_messages(conn, settings, sid6h, "第三问", state_block=block)
+users_while = [m for m in msgs_while if m["role"] == "user"]
+harness.check("末尾连续两条 user 时，只弹本轮那一条（历史 2 条 + 本轮 1 条 = 3）",
+              len(users_while) == 3, str([str(m["content"])[:12] for m in users_while]))
+harness.check("第一问没被吞掉", any("第一问" in str(m["content"]) for m in users_while),
+              str([str(m["content"])[:12] for m in users_while]))
+harness.check("第二问没被吞掉", any("第二问" in str(m["content"]) for m in users_while),
+              str([str(m["content"])[:12] for m in users_while]))
+
 print("⑥ 关掉引导 → 退回旧人设，且不注入状态块")
 tutor.set_enabled(conn, False)
 msgs_off = chat.build_messages(conn, settings, sid, "这一轮的问题", state_block=block)
@@ -209,6 +242,161 @@ harness.check("meta 里的水位等于事件总数（不是旧值）",
               (saved3 or {}).get("tutor", {}).get("persisted")
               == len((saved3 or {}).get("tutor", {}).get("events") or []),
               str((saved3 or {}).get("tutor", {}).get("persisted")))
+
+print("⑪ 真实注入：状态块真的进了模型请求")
+# ⑤ 是直调 `build_messages`，⑧ 只看 meta——「状态块真的进了模型请求」此前零覆盖：
+# 把 chat.py 里的 state_block 传空 / 删掉 render_state，全部断言仍然绿。
+# ⚠️ 不要用 llm_call.request_json 断言：mock provider 不走 _log_call，那是空守卫。
+from app.services import chat as chat_svc
+
+captured: list[list[dict]] = []
+orig_complete = chat_svc.complete
+
+
+def _capture(task, msgs, *args, **kwargs):
+    captured.append(msgs)
+    return orig_complete(task, msgs, *args, **kwargs)
+
+
+chat_svc.complete = _capture
+try:
+    harness.set_mock_response(
+        settings, "chat",
+        "【当前板块】判型\n【本步目标】先代 0\n【请执行】1. 代 0\n"
+        "【合格标准】你说得出为什么\n@@TUTOR action=plan step=1",
+    )
+    client.post(f"/api/chat/{sid3}/turn", json={"text": "接着来", "extract": False})
+finally:
+    chat_svc.complete = orig_complete
+
+harness.check("抓到了一次调用", len(captured) == 1, str(len(captured)))
+cap_last_user = [m for m in captured[0] if m["role"] == "user"][-1]
+cap_body = (
+    cap_last_user["content"]
+    if isinstance(cap_last_user["content"], str)
+    else cap_last_user["content"][0]["text"]
+)
+harness.check("状态块在 user 正文最前", cap_body.startswith("【当前板块】"), cap_body[:60])
+harness.check(
+    "system 里没有状态块",
+    all(
+        "（第 " not in str(m.get("content", "")) and "【核查结论】" not in str(m.get("content", ""))
+        for m in captured[0]
+        if m["role"] == "system"
+    ),
+    "",
+)
+
+print("⑪b 零信息真的接了线（note_user_turn 在真实路径上生效）")
+# 删掉 send_turn / stream_turn 里那两行 note_user_turn，此前全绿。
+# ⚠️ 必须用**独立会话**：sid3 在 ⑧b 之后相位是 VERIFY，而 plan 在 VERIFY 不合法，
+#    ⑪ 的那次 plan 实际被拒 → `note_user_turn` 在非 WAIT_FEEDBACK 相位一律早退，
+#    夹具就白搭了（第一版正是错在这里）。
+sid6 = store.create_session(conn, mid, title="零信息接线")
+_turn(sid6, "开始", STEP + "@@TUTOR action=plan step=1")
+harness.check("夹具相位确实在 WAIT_FEEDBACK", tutor.fold(conn, sid6).phase == "WAIT_FEEDBACK",
+              tutor.fold(conn, sid6).phase)
+harness.set_mock_response(settings, "chat", "再想想分母是不是也趋零。")
+client.post(f"/api/chat/{sid6}/turn", json={"text": "还是不行", "extract": False})
+st_zero = tutor.fold(conn, sid6)
+harness.check("零信息真的计了失败", st_zero.fail_count() == 1, str(st_zero.fails))
+
+captured.clear()
+chat_svc.complete = _capture
+try:
+    harness.set_mock_response(settings, "chat", "再试试。")
+    client.post(f"/api/chat/{sid6}/turn", json={"text": "再试试", "extract": False})
+finally:
+    chat_svc.complete = orig_complete
+cap_body2 = [m for m in captured[0] if m["role"] == "user"][-1]
+cap_text2 = (
+    cap_body2["content"]
+    if isinstance(cap_body2["content"], str)
+    else cap_body2["content"][0]["text"]
+)
+harness.check("下一轮状态块带出本步失败次数", "失败 1 次" in str(cap_text2), str(cap_text2)[:200])
+
+print("⑫ stream 入口也接线了")
+sid4 = store.create_session(conn, mid, title="流式")
+harness.set_mock_response(
+    settings, "chat",
+    "【当前板块】判型\n【本步目标】x\n【请执行】y\n【合格标准】z\n@@TUTOR action=plan step=1",
+)
+# 只断言「落库有状态 + 剥了标记」是不够的：把 stream 的 state_block 传空，那条也绿。
+# 必须抓流式入口实际发出去的 messages（`llm_stream` 才是它的真实出口）。
+stream_captured: list[list[dict]] = []
+orig_stream = chat_svc.llm_stream
+
+
+def _capture_stream(task, msgs, *args, **kwargs):
+    stream_captured.append(msgs)
+    return orig_stream(task, msgs, *args, **kwargs)
+
+
+chat_svc.llm_stream = _capture_stream
+try:
+    with client.stream(
+        "POST", f"/api/chat/{sid4}/stream", json={"text": "我想学判型", "extract": False}
+    ) as resp:
+        harness.check("HTTP 200", resp.status_code == 200, str(resp.status_code))
+        events = []
+        for line in resp.iter_lines():
+            line = line.strip() if isinstance(line, str) else line.decode().strip()
+            if line.startswith("data: "):
+                events.append(json.loads(line[6:]))
+finally:
+    chat_svc.llm_stream = orig_stream
+
+kinds = [e.get("type") for e in events]
+harness.check("有 user 事件", "user" in kinds, str(kinds))
+harness.check("有 done 事件", "done" in kinds, str(kinds))
+harness.check("done 带 tutor 字段",
+              any(e.get("tutor") for e in events if e.get("type") == "done"),
+              str([e for e in events if e.get("type") == "done"]))
+st4 = tutor.fold(conn, sid4)
+harness.check("流式路径也落了状态", st4.phase == "WAIT_FEEDBACK", st4.phase)
+harness.check("流式路径也剥了标记",
+              all("@@TUTOR" not in (m["content"] or "") for m in store.list_messages(conn, sid4)), "")
+harness.check("流式路径抓到了发给模型的 messages", len(stream_captured) == 1, str(len(stream_captured)))
+s_user = [m for m in stream_captured[0] if m["role"] == "user"][-1]
+s_body = s_user["content"] if isinstance(s_user["content"], str) else s_user["content"][0]["text"]
+harness.check("流式那条也带状态块", s_body.startswith("【当前板块】"), s_body[:60])
+
+print("⑬ 关键行守卫：关键行的标签不在可裁白名单里（真超预算才算数）")
+# 这条不是「把 standard 塞进 TRIM_ORDER 看看」——那样等于把产品规则改坏去测一个
+# 不存在的场景。要钉的是**结构不变量**：`_state_lines` 给关键行用的标签，
+# 永远不在 TRIM_ORDER 里。①先验证夹具真的会触发裁剪，②再验证关键行标签不在白名单。
+_trim_tags = {tag for tag, _ in tutor._state_lines(
+    tutor.TutorState(
+        phase="WAIT_FEEDBACK",
+        steps=[tutor.Step(section="换元", goal="g", action="动" * 400,
+                          standard="你能写出 du=dx")],
+        pending_no_info_at="换元#1",
+    ),
+    cfg,
+)}
+_key_tags = {tag for tag, text in tutor._state_lines(
+    tutor.TutorState(
+        phase="WAIT_FEEDBACK",
+        steps=[tutor.Step(section="换元", action="动" * 400, standard="你能写出 du=dx")],
+    ),
+    cfg,
+) if text.startswith(("【当前板块】", "【本步目标】", "【请执行】", "【合格标准】", "【核查结论】"))}
+harness.check("关键行确实存在（不是空集合）", bool(_key_tags), str(_key_tags))
+harness.check("关键行的标签都不在 TRIM_ORDER 里",
+              not (_key_tags & set(tutor.TRIM_ORDER)), f"{_key_tags} ∩ {set(tutor.TRIM_ORDER)}")
+# 真超预算时关键行仍在（用 ②b 已证明会裁的尺寸）
+_split = tutor.TutorState(
+    phase="WAIT_FEEDBACK",
+    steps=[tutor.Step(section="换元", action="动" * 400, standard="你能写出 du=dx")],
+    events=[{"kind": "skip", "step": "换元#1", "reason": "很长" * 300}],
+    research={"换元#1": 3},
+)
+guarded = tutor.render_state(_split, cfg)
+harness.check("超预算夹具本身超了（否则下面两条是空的）",
+              len("\n".join(t for _, t in tutor._state_lines(_split, cfg))) > 600, "")
+harness.check("【合格标准】仍在", "【合格标准】" in guarded, guarded[:200])
+harness.check("【请执行】仍在", "【请执行】" in guarded, guarded[:200])
 
 print("⑨ 配置页可见（GC28）")
 g = client.get("/api/config/tutor")
