@@ -786,6 +786,14 @@ def _handle_back(state, action, *, seq, notes, **_kw) -> None:
     #    靠回退洗掉阈值；写成「只清目标步」会让第 3 步的失败跟着重做一起算。
     for key in [k for k in state.fails if _step_index(k) >= target]:
         state.fails.pop(key, None)
+    # 检索配额同理（T7-C2 / R44）：**回退是重做，不是失忆**。
+    # 不清的话，退回去重做时会发现「这一步的检索次数已经用完了」——
+    # 而重做本来就是因为他没做对，恰恰最需要重新查资料。
+    # ⚠️ 与上面 `fails` 的清理**同一条判据 `>= target`**：目标步之前的一律保留
+    #    （写成全清，反复回退就成了无限检索；写成只清目标步，后面几步重做时仍撞上限）。
+    #    坏 key（`_step_index` 返回 -1）不会被误清——`>= target` 而 target 恒非负。
+    for key in [k for k in state.research if _step_index(k) >= target]:
+        state.research.pop(key, None)
     _append(state, "back", seq=seq, to=target + 1)
     notes.append(f"已回到第 {target + 1} 步；这一步之后（含回退前）的核查结论与跳过记录都作废，要重新核。")
 
@@ -943,6 +951,103 @@ _HANDLERS = {
     "pause": _handle_pause,
     "resume": _handle_resume,
 }
+
+
+# ── 脱敏与检索预算（spec M1.6-9） ───────────────────────────────────
+#
+# `redact()` 是**发出去之前的最后一道门**：检索词要出本机，收据要进页面/导出。
+# 口径是「宁多勿少」——多换掉一个想换回来的东西，成本是搜索差一点；
+# 少换掉一个本地路径或 key，成本是它跟着请求离开这台机器。
+#
+# ⚠️ 已知边界（2026-11-26 实测，见 task-9-report.md §6，**未在本任务修**）：
+#   1. `\b` 是 Unicode 词界，中文紧贴的 key（`key是sk-…别外传`）**不会**被脱敏；
+#   2. JSON 转义的双反斜杠路径（`C:\\\\Users\\\\x`）只切掉前半段，尾部仍泄漏；
+#   3. 带空格的 Windows 路径（`C:\Program Files\a.py`）只脱到空格为止。
+#    三条都是对标项目 B12 原样正则的固有边界，改它等于改口径，留给 T12 裁。
+
+REDACT_PATTERNS: tuple[tuple[re.Pattern, str], ...] = (
+    # Windows 路径：C:\Users\x\a.py
+    (re.compile(r"[A-Za-z]:\\(?:[^\\\s\"'<>|，。、；：,;:@]+\\)*[^\\\s\"'<>|，。、；：,;:@]*"), "[路径]"),
+    # UNC：\\server\share
+    (re.compile(r"\\\\[^\s\"'<>|\\，。、；：,;:/@]+(?:\\[^\s\"'<>|\\，。、；：,;:/@]+)+"), "[路径]"),
+    # 附件 id（32 位以上 hex）
+    (re.compile(r"\b[0-9a-f]{32,}\b"), "[附件]"),
+    # OpenAI 风格 key
+    (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"), "[密钥]"),
+    # GitHub token
+    (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b"), "[密钥]"),
+    # AWS access key
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[密钥]"),
+    # Slack token
+    (re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"), "[密钥]"),
+    # 邮箱
+    (re.compile(r"\b[^\s@<>\"']+@[^\s@<>\"']+\.[^\s@<>\"']+\b"), "[邮箱]"),
+    # 私钥块标记
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), "[私钥]"),
+)
+
+
+def redact(text: str) -> tuple[str, int]:
+    """把高置信度的敏感串换掉，返回 (脱敏后, 替换次数)。
+
+    8 条 + 私钥标记 = 覆盖实际会漏的那几类。真发出去之前过一遍。
+
+    返回**计数**而不是布尔：调用方要把它记进事件（「这次出境换了 N 处」），
+    收据页也要显示（T10 的「脱敏 N 处」）。第 9 条（私钥）与第 8 条（邮箱）
+    都是替换成同一个标签的「一类」，所以标签只有五种。
+    """
+    out = text or ""
+    count = 0
+    for pattern, replacement in REDACT_PATTERNS:
+        out, hits = pattern.subn(replacement, out)
+        count += hits
+    return out, count
+
+
+def research_budget_left(state: TutorState, cfg: TutorConfig) -> int:
+    """本步还剩几次检索。**不会返回负数**（用超了也钳到 0）。"""
+    used = state.research.get(state.step_key, 0)
+    return max(0, int(cfg.research_per_step) - used)
+
+
+def _handle_research(state, action, *, seq, cfg, notes, **_kw) -> None:
+    """检索记账。**第 N+1 次在联网之前就拒绝**（否则拒绝也白烧一次请求）。
+
+    M1.6 不接真实搜索：接口与预算先立稳，模型自己知道的就答、不确定就说不确定。
+
+    三件事的顺序**就是语义**，改顺序等于改产品：
+      1. 没有检索词 → 直接打回（不耗预算：这不是一次检索，是一次漏参数）
+      2. 预算用完 → 直接打回（**在 `redact()` 之前**——拒绝必须是零成本的，
+         否则真接上搜索之后，被拒的那次也已经在准备阶段付过钱了）
+      3. 记账 → 脱敏 → 落事件
+
+    **先脱敏再截断**（`redact` 在 `[:120]` 之前）：反过来的话，跨过 120 边界的
+    key 会被切成半截再交给正则，正则就认不出来了——半截 key 照样出境。
+
+    **失败不自动降级**（spec B12 / v0.3.1）：这里没有一行代码碰 `phase` /
+    `fails` / `degraded_reason`。检索失败只该记一条；要不要把整步判成
+    「无法判断」是**核查**的事，一次无关检索失败不许替用户把整步旁路掉。
+    """
+    query = (action.args.get("query") or "").strip()
+    if not query:
+        notes.append("检索要给检索词。")
+        return
+    key = state.step_key
+    used = state.research.get(key, 0)
+    if used >= cfg.research_per_step:
+        notes.append(f"本步检索已用完（{used}/{cfg.research_per_step}），请用已知信息或让他自己核实。")
+        return
+    state.research[key] = used + 1
+    clean, hits = redact(query)
+    _append(state, "research", seq=seq, step=key, query=clean[:120], redacted=hits)
+    notes.append("本版本没有联网检索能力：先按已知答，不确定就直说不确定，并给出可核对的办法。")
+
+
+# **必须注册**（R44）：`PHASE_ACTIONS` 里放行了 `research`，但 `_HANDLERS.get()`
+# 返回 None 时 `apply_actions` 只往 notes 里塞一句「未知动作」——动作被**静默丢弃**，
+# 预算计数、事件、提示全都不发生。相位门放行 + 没有 handler = 功能在测试层面不存在
+# （T7 第五段测到的拒绝来自相位门，不是这里）。
+_HANDLERS["research"] = _handle_research
 
 
 # ── 零信息反馈判据（spec M1.6-6；纯 Python，零模型调用） ──────────────
