@@ -212,6 +212,7 @@ class TutorState:
     goal: str | None = None
     original_goal: str | None = None
     node_id: int | None = None          # 这次学的是哪个知识点（核查按节点记账）
+    original_node_id: int | None = None  # 补前置期间暂存的原节点（补完切回去）
     steps: list[Step] = field(default_factory=list)
     current: int = 0                     # 0-based，指向 steps
     fails: dict[str, int] = field(default_factory=dict)
@@ -959,11 +960,24 @@ _HANDLERS = {
 # 口径是「宁多勿少」——多换掉一个想换回来的东西，成本是搜索差一点；
 # 少换掉一个本地路径或 key，成本是它跟着请求离开这台机器。
 #
-# ⚠️ 已知边界（2026-11-26 实测，见 task-9-report.md §6，**未在本任务修**）：
-#   1. `\b` 是 Unicode 词界，中文紧贴的 key（`key是sk-…别外传`）**不会**被脱敏；
-#   2. JSON 转义的双反斜杠路径（`C:\\\\Users\\\\x`）只切掉前半段，尾部仍泄漏；
-#   3. 带空格的 Windows 路径（`C:\Program Files\a.py`）只脱到空格为止。
-#    三条都是对标项目 B12 原样正则的固有边界，改它等于改口径，留给 T12 裁。
+# ⚠️ 边界（**不用 `\b`**，见下面的 `_LEFT` / `_RIGHT`）：
+#
+# `\b` 是 **Unicode 词界**，而中文字符在 Python 3 的 `re` 里算 word char。
+# 所以 `key是sk-…别外传` 里 `sk-` 左右两边都是「词字符」——**没有词界**，
+# 整条漏脱。而中文对话里**不加空格**才是常态（学生贴报错、贴配置都不会先敲空格）：
+#
+#   'key是sk-abcdefghijklmnopqrstuvwxyz123456别外传'      → 旧实现 hits=0  ← 完全漏脱
+#   '我的key sk-abcdefghijklmnopqrstuvwxyz123456 别外传'  → 旧实现 hits=1  ← 有空格才对
+#
+# 脱敏是「发出去之前的最后一道门」，**中文场景完全失效**等于这道门不存在。
+# 改用 **ASCII 侧环视**：只看紧邻的是不是 ASCII 词字符，中文/空格/标点/行首行尾一律放行。
+_LEFT = r"(?<![A-Za-z0-9_])"     # 前面不是 ASCII 词字符（中文/空格/行首都满足）
+_RIGHT = r"(?![A-Za-z0-9_])"     # 后面不是 ASCII 词字符
+
+# ⚠️ 仍然已知、**未修**的边界（见 task-9-report.md §6）：
+#   1. JSON 转义的双反斜杠路径（`C:\\\\Users\\\\x`）只切掉前半段，尾部仍泄漏；
+#   2. 带空格的 Windows 路径（`C:\Program Files\a.py`）只脱到空格为止。
+#   两条要改路径正则的**中间**模式（不是边界），会改变误伤面，留给 T12 裁。
 
 REDACT_PATTERNS: tuple[tuple[re.Pattern, str], ...] = (
     # Windows 路径：C:\Users\x\a.py
@@ -971,17 +985,19 @@ REDACT_PATTERNS: tuple[tuple[re.Pattern, str], ...] = (
     # UNC：\\server\share
     (re.compile(r"\\\\[^\s\"'<>|\\，。、；：,;:/@]+(?:\\[^\s\"'<>|\\，。、；：,;:/@]+)+"), "[路径]"),
     # 附件 id（32 位以上 hex）
-    (re.compile(r"\b[0-9a-f]{32,}\b"), "[附件]"),
+    (re.compile(_LEFT + r"[0-9a-f]{32,}" + _RIGHT), "[附件]"),
     # OpenAI 风格 key
-    (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"), "[密钥]"),
+    (re.compile(_LEFT + r"sk-[A-Za-z0-9_-]{20,}" + _RIGHT), "[密钥]"),
     # GitHub token
-    (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b"), "[密钥]"),
+    (re.compile(_LEFT + r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}" + _RIGHT), "[密钥]"),
     # AWS access key
-    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[密钥]"),
+    (re.compile(_LEFT + r"AKIA[0-9A-Z]{16}" + _RIGHT), "[密钥]"),
     # Slack token
-    (re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"), "[密钥]"),
-    # 邮箱
-    (re.compile(r"\b[^\s@<>\"']+@[^\s@<>\"']+\.[^\s@<>\"']+\b"), "[邮箱]"),
+    (re.compile(_LEFT + r"xox[baprs]-[A-Za-z0-9-]{10,}" + _RIGHT), "[密钥]"),
+    # 邮箱。⚠️ 尾部**不能**用 `[^\s@<>"']`：那是「非空白」的贪婪匹配，
+    # `邮箱someone@example.com发我` 会把「发我」一起吞成 `[邮箱]`——脱敏误伤正文，
+    # 而正文是给学生看的。域名只认 ASCII 字母数字与点，TLD 至少两位字母。
+    (re.compile(_LEFT + r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}" + _RIGHT), "[邮箱]"),
     # 私钥块标记
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), "[私钥]"),
 )

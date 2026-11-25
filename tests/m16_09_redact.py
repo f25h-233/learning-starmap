@@ -17,10 +17,14 @@
   * ⑪ 空检索词 / 纯空白 / 缺键：不耗预算、不记事件；
   * ⑫ DEGRADED 里检索允许且不改相位；
   * ⑬ 相位门：VERIFY / PAUSED / COMPLETE / INIT 里被拒且**不耗预算**；
-  * ⑭ 状态块与检索记账一致。
+  * ⑭ 状态块与检索记账一致；
+  * ⑮ **真实 HTTP 两轮**：`/turn` 上 research 真记账、真脱敏、真用完就拒。
 
-已知边界（**没有**在本任务里断言成「正确行为」，只在报告 §6 上报，brief 要求逐字用正则）：
-  * `\\b` 是 Unicode 词界，中文紧贴的 key（`key是sk-…`）不会被脱敏；
+**scoped fix（R62，宽字符边界）**：`\b` 是 Unicode 词界而中文算 word char →
+`key是sk-…别外传` 整条漏脱。已改 ASCII 侧环视，对应新增 ①d（中文紧贴必须脱）
+与 ①e（环视不许反过来误伤）。
+
+仍未修的边界（见 task-9-report.md §6，改的是**中间模式**不是边界，留 T12）：
   * JSON 转义的双反斜杠路径（`C:\\\\Users\\\\x`）只切掉前半段，尾部仍泄漏；
   * 带空格的 Windows 路径（`C:\\Program Files\\a.py`）只脱到空格为止。
 """
@@ -113,6 +117,49 @@ negative_cases = [
 for text, label in negative_cases:
     clean, hits = tutor.redact(text)
     harness.check(f"反方向 {label}", hits == 0 and clean == text, f"{clean} / {hits}")
+
+print("①d 中文紧贴不许漏脱（\\b 是 Unicode 词界，中文算 word char）")
+# R62：`\b` 在「中文 + key」之间**不成立**（中文属于 `\w`），所以 `key是sk-…别外传`
+# 整条漏脱。这是脱敏这个功能最该防的那类泄露，而中文对话里**没有空格**才是常态。
+# 修法：ASCII 侧环视 —— 紧邻的不是 `[A-Za-z0-9_]` 就认。
+#
+# ⚠️ 每条都绑定**它自己的**尾部片段，不用 `or` 串联：OR 串联在所有输入共享同一组
+#    候选尾串时是**假断言**（一条过了，其余四条的空检查也被算过）。
+glued_cases = [
+    ("key是sk-abcdefghijklmnopqrstuvwxyz123456别外传", "[密钥]", "别外传", "sk 紧贴中文"),
+    ("token是ghp_abcdefghijklmnopqrstuvwxyz012345过期了", "[密钥]", "过期了", "ghp 紧贴中文"),
+    ("附件5f2c9a1b8e7d4c3b0a9f6e5d4c3b2a1f下载失败", "[附件]", "下载失败", "hex 紧贴中文"),
+    ("密钥AKIAIOSFODNN7EXAMPLE要轮换", "[密钥]", "要轮换", "AKIA 紧贴中文"),
+    ("Slack的xoxb-1234567890-abcdefghij失效", "[密钥]", "失效", "xox 紧贴中文"),
+    ("邮箱someone@example.com发我", "[邮箱]", "发我", "邮箱紧贴中文"),
+    ("发给someone@example.com。", "[邮箱]", "发给", "邮箱后紧跟句号"),
+]
+for text, expect, tail, label in glued_cases:
+    clean, hits = tutor.redact(text)
+    harness.check(f"①d {label} 脱掉了", expect in clean and hits >= 1, f"{clean} / {hits}")
+    harness.check(f"①d {label} 中文没被吞", tail in clean, clean)
+    harness.check(f"①d {label} 原文没留下", text not in clean, clean)
+    harness.check(f"①d {label} 只换 1 处", hits == 1, str(hits))
+
+print("①e 宽字符边界不许反过来误伤")
+# 换环视最容易凿出的新洞：把英文单词里嵌着的合法串也认了。
+for text, label in [
+    ("task-abcdefghijklmnopqrstuvwxyz", "sk- 前紧贴字母不认"),
+    ("disk-abcdefghijklmnopqrstuvwxyz123456", "disk- 不是 sk-"),
+    ("shortsk-abcdefghijklmnopqrstuvwxyz", "sk- 前紧贴字母不认（变体）"),
+    ("ghp-abcdefghijklmnopqrstuvwxyz012345", "ghp- 不是 ghp_"),
+    ("xghp_abcdefghijklmnopqrstuvwxyz012345", "ghp_ 前紧贴字母不认"),
+    ("AKIAIOSFODNN7EXAMPLEX", "AKIA 后紧贴字母不认"),
+    ("xAKIAIOSFODNN7EXAMPLE", "AKIA 前紧贴字母不认"),
+    # ⚠️ xox **没有**合格的「右边界不认」反方向，刻意不写：
+    #    它的字符类 `[A-Za-z0-9-]` 里含 `-`，而 `-` 不在 `[A-Za-z0-9_]` 里，
+    #    所以 `xoxb-1234567890-abcdefghij_x` 会**回溯**到 `xoxb-1234567890` 命中
+    #    （右邻是 `-`）。实测在旧 `\b` 实现下同样命中——这是 fail-safe 方向的
+    #    「部分脱敏」，不是缺陷。硬写成 `hits == 0` 会是一条**假断言**。
+    ("5f2c9a1b8e7d4c3b0a9f6e5d4c3b2a1fg", "32hex 后紧贴字母不认"),
+]:
+    clean, hits = tutor.redact(text)
+    harness.check(f"①e {label}", hits == 0 and clean == text, f"{clean} / {hits}")
 
 print("② 干净的话不动")
 clean_text = "先判型是不是 0/0，再检查洛必达的三条前提"
