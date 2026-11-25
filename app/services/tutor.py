@@ -281,7 +281,11 @@ class TutorState:
             state.node_id = None
         elif isinstance(node_raw, int):
             state.node_id = node_raw
-        elif isinstance(node_raw, str) and node_raw.isdigit():
+        # ⚠️ 必须是 `isdecimal` 而不是 `isdigit`：`'²'.isdigit()` 是 True 而
+        #    `int('²')` 抛 ValueError → `fold()` 崩 → 整场会话 500。
+        #    `node_id` 来自 `message.meta_json`（历史数据），被污染过一次就永久炸。
+        #    与 `_handle_back` 的 `step`、T3-R20 的 `load`、T6-⑤a 的 `seq` 是同一类。
+        elif isinstance(node_raw, str) and node_raw.isdecimal():
             state.node_id = int(node_raw)
         else:
             state.node_id = None
@@ -650,7 +654,9 @@ def _handle_plan(state, action, *, text, seq, prereq, notes, **_kw) -> None:
 
     raw_step = (action.args.get("step") or "").strip()
     target = state.current
-    if raw_step.isdigit():
+    # ⚠️ `isdecimal` 而不是 `isdigit`：`'²'.isdigit()` 是 True 而 `int('²')` 抛
+    #    ValueError → 整轮 500。`step` 来自模型正文（`@@TUTOR action=plan step=…`）。
+    if raw_step.isdecimal():
         requested = max(1, int(raw_step)) - 1
         if requested >= len(state.steps):
             target = len(state.steps)         # 超出已有计划 → 追加为新的一步

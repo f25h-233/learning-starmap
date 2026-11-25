@@ -215,7 +215,12 @@ def page_image(pdf_path: Path, page_no: int, max_side: int = 1600) -> bytes | No
 
 
 def parse_page_spec(spec: str | None, total: int, default_count: int = 6) -> list[int]:
-    """'12-16' / '1,3,5' / '12-' / 空（取前 default_count 页）→ 页码列表。"""
+    """'12-16' / '1,3,5' / '12-' / 空（取前 default_count 页）→ 页码列表。
+
+    ⚠️ 三处都是 `isdecimal` 而不是 `isdigit`：`pages` 是**用户输入**，从 PDF 复制页码
+    常带上标（`'1-²'`）。`'²'.isdigit()` 是 True 而 `int('²')` 抛 ValueError →
+    **上传材料直接崩**。`isdecimal` 只为 False 时走「该端不认识 → 用默认值」那条路。
+    """
     if total <= 0:
         return []
     if not spec or not str(spec).strip():
@@ -228,10 +233,10 @@ def parse_page_spec(spec: str | None, total: int, default_count: int = 6) -> lis
             continue
         if "-" in chunk:
             left, _, right = chunk.partition("-")
-            start = int(left) if left.strip().isdigit() else 1
-            end = int(right) if right.strip().isdigit() else start + default_count - 1
+            start = int(left) if left.strip().isdecimal() else 1
+            end = int(right) if right.strip().isdecimal() else start + default_count - 1
             pages.extend(range(start, end + 1))
-        elif chunk.isdigit():
+        elif chunk.isdecimal():
             pages.append(int(chunk))
     seen: list[int] = []
     for page in pages:

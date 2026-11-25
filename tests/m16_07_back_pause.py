@@ -278,6 +278,87 @@ harness.check("back 之后的跳过算",
               (tutor.skipped(two_backs, "换元#1") or {}).get("seq") == 5,
               str(tutor.skipped(two_backs, "换元#1")))
 
+print("⑨b 上标数字不会打崩（来自模型正文 / 历史 meta）")
+# `'²'.isdigit()` 是 True 而 `int('²')` 抛 ValueError。这两处的**值都是外部输入**：
+#   * `_handle_plan` 的 `step` 来自模型正文（`@@TUTOR action=plan step=…`）
+#   * `TutorState.load` 的 `node_id` 来自 `message.meta_json`（历史数据）
+# 抛出去就是整场会话 500 —— 与 T3-R20 / T6-⑤a 同一类坏输入。
+# ⚠️ 断言必须用 try/except 包着：裸写会让**整套崩在这一条**，后面几十条静默不执行
+#    （T5 踩过：ASSERT FAIL 和 CRASH 是两回事）。
+PLAN_TEXT = "【当前板块】x\n【本步目标】y\n【请执行】z\n【合格标准】w"
+try:
+    p_out, _p_notes = tutor.apply_actions(
+        tutor.TutorState(), [tutor.Action("plan", {"step": "²"})],
+        text=PLAN_TEXT, user_text="开始", has_images=False, seq=1, cfg=cfg,
+    )
+    harness.check("step=² 不崩，按默认步处理", len(p_out.steps) == 1, str(len(p_out.steps)))
+except Exception as exc:  # noqa: BLE001
+    harness.check("step=² 不崩，按默认步处理", False, f"{type(exc).__name__}: {exc}")
+try:
+    st_bad = tutor.TutorState.load({"node_id": "²", "phase": "INIT"})
+    harness.check("node_id=² 不崩，落成 None", st_bad.node_id is None, str(st_bad.node_id))
+except Exception as exc:  # noqa: BLE001
+    harness.check("node_id=² 不崩，落成 None", False, f"{type(exc).__name__}: {exc}")
+# 反方向：合法的数字字符串**仍然要认**（别用「一律 None / 一律追加」换来的假绿）。
+try:
+    st_ok = tutor.TutorState.load({"node_id": "7"})
+    harness.check("node_id=\"7\" 仍解析成 7", st_ok.node_id == 7, str(st_ok.node_id))
+except Exception as exc:  # noqa: BLE001
+    harness.check("node_id=\"7\" 仍解析成 7", False, f"{type(exc).__name__}: {exc}")
+try:
+    p_two, _ = tutor.apply_actions(
+        tutor.TutorState(), [tutor.Action("plan", {"step": "1"})],
+        text=PLAN_TEXT, user_text="开始", has_images=False, seq=2, cfg=cfg,
+    )
+    harness.check("step=1 仍按第 1 步处理", p_two.current == 0 and p_two.step_key == "x#1",
+                  f"{p_two.current}/{p_two.step_key}")
+except Exception as exc:  # noqa: BLE001
+    harness.check("step=1 仍按第 1 步处理", False, f"{type(exc).__name__}: {exc}")
+
+print("⑨c 页码里的上标数字不打崩材料解析")
+# `pages` 是**用户输入**（'12-16' / '1,3,5'）。从 PDF 复制页码常带上标（'1-²'）：
+# `'²'.isdigit()` 是 True → `int('²')` 抛 ValueError → **上传材料直接崩**。
+# 签名见 materials.py:217：`parse_page_spec(spec: str | None, total: int, default_count: int = 6)`。
+from app.services import materials  # noqa: E402  （放在这里：前面全是纯 tutor 的段）
+
+try:
+    got = materials.parse_page_spec("1-²", 100, 6)
+    harness.check("pages=\"1-²\" 不崩", True, "")
+    # 退化规则：左端合法 → start=1；右端不是十进制 → end = start + default_count - 1 = 6
+    harness.check("pages=\"1-²\" 退化成 1..default_count", got == [1, 2, 3, 4, 5, 6], str(got))
+except Exception as exc:  # noqa: BLE001
+    harness.check("pages=\"1-²\" 不崩", False, f"{type(exc).__name__}: {exc}")
+    harness.check("pages=\"1-²\" 退化成 1..default_count", False, "未执行（上一条已崩）")
+try:
+    got_single = materials.parse_page_spec("²", 100, 6)
+    harness.check("pages=\"²\" 不崩且跳过该段", got_single == [], str(got_single))
+except Exception as exc:  # noqa: BLE001
+    harness.check("pages=\"²\" 不崩且跳过该段", False, f"{type(exc).__name__}: {exc}")
+# 左端单独也要测：变异验证实测「只把左端打回 isdigit」会**全绿**，
+# 因为前面只有 `1-²`（右端坏）与 `²`（单段坏）——**左端那条分支一次都没走到**。
+# 这正是 T5-R38 的同型：夹具必须让循环/分支真的走到要验的那一处。
+try:
+    got_left = materials.parse_page_spec("²-4", 100, 6)
+    harness.check("pages=\"²-4\" 不崩", True, "")
+    # 左端不认识 → start=1；右端 4 合法 → 1..4
+    harness.check("pages=\"²-4\" 退化成 1..4", got_left == [1, 2, 3, 4], str(got_left))
+except Exception as exc:  # noqa: BLE001
+    harness.check("pages=\"²-4\" 不崩", False, f"{type(exc).__name__}: {exc}")
+    harness.check("pages=\"²-4\" 退化成 1..4", False, "未执行（上一条已崩）")
+# 反方向：正常输入**必须照旧**（别用「一律返回默认」换来的假绿）
+try:
+    harness.check("pages=\"12-14\" 仍是 [12,13,14]",
+                  materials.parse_page_spec("12-14", 100, 6) == [12, 13, 14],
+                  str(materials.parse_page_spec("12-14", 100, 6)))
+    harness.check("pages=\"1,3,5\" 仍是 [1,3,5]",
+                  materials.parse_page_spec("1,3,5", 100, 6) == [1, 3, 5],
+                  str(materials.parse_page_spec("1,3,5", 100, 6)))
+    harness.check("空 pages 仍取前 default_count 页",
+                  materials.parse_page_spec("", 100, 3) == [1, 2, 3],
+                  str(materials.parse_page_spec("", 100, 3)))
+except Exception as exc:  # noqa: BLE001
+    harness.check("正常页码输入仍可用", False, f"{type(exc).__name__}: {exc}")
+
 print("⑩ 跳过：模型路径缺 reason 不收；有 reason 才落盘（R21 的 _handle_skip）")
 skip_base = three_steps()
 skip_none, notes_sn = tutor.apply_actions(skip_base, [tutor.Action("skip", {})],
