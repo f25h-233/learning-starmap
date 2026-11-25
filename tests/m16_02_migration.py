@@ -1,0 +1,215 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""M1.6-T2：迁移 0009 —— gate_log 两列、card 一列、evidence 放开 kind、session_receipt。"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import harness
+
+settings = harness.temp_settings()
+
+from app import db, store
+
+
+# 必须定义在文件头：brief 正文的第 ④ 段会调用它，函数定义留在后面就是 NameError。
+def _try_kind(conn, sid, kind):
+    try:
+        store.add_evidence(conn, kind, session_id=sid)
+        return True
+    except Exception:
+        return False
+
+
+conn = db.connect(settings.db_path)
+# ⚠️ 顺序要紧：`db.migrate` 先跑，`ran` 才有内容。`harness.client()` 内部也会 migrate，
+# 放在前面会让 `ran == []`，于是「0009 跑过了」那条断言检查的其实是「不重复执行」——两条都假绿。
+ran = db.migrate(conn)
+# T2 要 get_subject("math")，而学科只在 create_app 里 ensure_subject。
+# 这里**不用 harness.client()**：那会多起一个 app，且它内部的 migrate 会让上面的 ran 失去意义。
+store.ensure_subject(conn, "math", "高等数学")
+
+print("① 0009 跑过了，且只跑一次")
+harness.check("0009_tutor.sql 在已执行列表里", "0009_tutor.sql" in ran, str(ran))
+harness.check("再跑一次不重复执行", db.migrate(conn) == [], str(db.migrate(conn)))
+harness.check(
+    "schema_version 到 9",
+    db.scalar(conn, "SELECT MAX(version) FROM schema_version", (), 0) == 9,
+)
+
+print("② gate_log 两列")
+cols = {row["name"] for row in conn.execute("PRAGMA table_info(gate_log)")}
+harness.check("threshold 有", "threshold" in cols, str(sorted(cols)))
+harness.check("phase 有", "phase" in cols, str(sorted(cols)))
+
+print("③ card.source_quote_verified")
+ccols = {row["name"] for row in conn.execute("PRAGMA table_info(card)")}
+harness.check("source_quote_verified 有", "source_quote_verified" in ccols, str(sorted(ccols)))
+
+print("④ evidence 放开 kind，旧行原样迁移")
+math = store.get_subject(conn, "math")
+mid = int(math["id"])
+sid = store.create_session(conn, mid, title="迁移测试")
+card_id = store.insert_card(
+    conn,
+    {
+        "subject_id": mid,
+        "session_id": sid,
+        "card_type": "move",
+        "title": "看到分子分母同时趋零先判型",
+        "trigger_text": "0/0",
+        "action": "先判型",
+    },
+)
+conn.execute("DELETE FROM evidence")
+conn.commit()
+store.add_evidence(conn, "session_turn", card_id=card_id, session_id=sid, detail="抽卡来源")
+for kind in ("tutor_verify", "tutor_attempt", "tutor_skip"):
+    store.add_evidence(conn, kind, session_id=sid, detail=kind)
+rows = db.rows(conn, "SELECT kind FROM evidence WHERE session_id = ? ORDER BY id", (sid,))
+harness.check(
+    "三种 tutor_* 都能写进去",
+    [r["kind"] for r in rows] == ["session_turn", "tutor_verify", "tutor_attempt", "tutor_skip"],
+    str([r["kind"] for r in rows]),
+)
+harness.check("gate_attempt 仍然允许", _try_kind(conn, sid, "gate_attempt"), "")
+
+print("⑤ evidence 的旧索引还在、新索引也在")
+idx = {row["name"] for row in conn.execute("PRAGMA index_list(evidence)")}
+harness.check("ix_evidence_card 还在", "ix_evidence_card" in idx, str(sorted(idx)))
+harness.check("ix_evidence_session_kind 在", "ix_evidence_session_kind" in idx, str(sorted(idx)))
+
+print("⑥ session_receipt：预览 → 保存")
+harness.check("还没有收据时返回 None", store.get_receipt(conn, sid) is None)
+payload = {"sections": {"goal": "弄懂换元", "cards": [card_id]}}
+store.save_receipt(conn, sid, payload, status="preview", model="mock")
+got = store.get_receipt(conn, sid)
+harness.check("预览版读得回", got and got["status"] == "preview", str(got and got["status"]))
+harness.check("payload 解成了 dict", isinstance(got["payload"], dict) and got["payload"]["sections"]["cards"] == [card_id], str(got["payload"]))
+harness.check("预览时 saved_at 为空", got["saved_at"] is None, str(got["saved_at"]))
+
+store.save_receipt(conn, sid, payload, status="saved", model="mock")
+got2 = store.get_receipt(conn, sid)
+harness.check("同一场只有一份（覆盖不是新增）",
+              db.scalar(conn, "SELECT COUNT(*) FROM session_receipt WHERE session_id = ?", (sid,), 0) == 1)
+harness.check("状态变 saved", got2["status"] == "saved", str(got2["status"]))
+harness.check("saved_at 有值", bool(got2["saved_at"]), str(got2["saved_at"]))
+
+print("⑦ 会话删掉，收据跟着走（外键 CASCADE）")
+conn.execute("PRAGMA foreign_keys=ON")
+conn.execute("DELETE FROM session WHERE id = ?", (sid,))
+conn.commit()
+harness.check("收据被级联删除", store.get_receipt(conn, sid) is None)
+
+print("⑧ latest_tutor_meta：按 id 倒序取最后一条带 meta.tutor 的 assistant 消息")
+sid2 = store.create_session(conn, mid, title="教学状态")
+harness.check("没有消息时返回 None", store.latest_tutor_meta(conn, sid2) is None)
+store.add_message(conn, sid2, "user", "这道题怎么想")
+store.add_message(conn, sid2, "assistant", "先看条件")
+harness.check("普通 assistant 消息不算", store.latest_tutor_meta(conn, sid2) is None)
+m_state = store.add_message(conn, sid2, "assistant", "第一步", meta={"tutor": {"phase": "WAIT_FEEDBACK"}})
+row = store.latest_tutor_meta(conn, sid2)
+harness.check("读到带状态的那条", bool(row) and row["message_id"] == int(m_state["id"]), str(row))
+harness.check("tutor 原样带出", bool(row) and row["tutor"]["phase"] == "WAIT_FEEDBACK", str(row and row["tutor"]))
+store.add_message(conn, sid2, "user", "我把 tutor 这个词写进正文")
+store.add_message(conn, sid2, "assistant", "第二条", meta={"other": 1})
+harness.check(
+    "后一条不带 tutor 不覆盖、user 消息不算",
+    store.latest_tutor_meta(conn, sid2)["message_id"] == int(m_state["id"]),
+    str(store.latest_tutor_meta(conn, sid2)),
+)
+m_new = store.add_message(conn, sid2, "assistant", "第二步", meta={"tutor": {"phase": "COMPLETE"}})
+harness.check(
+    "新消息覆盖旧状态",
+    store.latest_tutor_meta(conn, sid2)["message_id"] == int(m_new["id"]),
+    str(store.latest_tutor_meta(conn, sid2)),
+)
+
+print("⑨ v8 老库升级：evidence 旧行逐字段原样带过去（brief 的要求，前面 ④ 段先 DELETE 了，钉不住）")
+MIGRATIONS = Path(__file__).resolve().parent.parent / "app" / "migrations"
+legacy = harness.temp_dir() / "migrations_v8"
+legacy.mkdir(parents=True, exist_ok=True)
+for path in sorted(MIGRATIONS.glob("*.sql")):
+    if int(path.name.split("_", 1)[0]) < 9:
+        shutil.copy(path, legacy)
+
+legacy_settings = harness.temp_settings()
+old = db.connect(legacy_settings.db_path)
+db.migrate(old, legacy)
+harness.check("老库停在 v8", db.scalar(old, "SELECT MAX(version) FROM schema_version", (), 0) == 8)
+old_sid = store.ensure_subject(old, "math", "高等数学")
+old_session = store.create_session(old, old_sid, title="v8 老会话")
+old_card = store.insert_card(
+    old, {"subject_id": old_sid, "session_id": old_session, "card_type": "move", "title": "老卡"}
+)
+# 真实库里这一列只有 session_turn 行（抽卡来源）——这里把每种旧 kind 都放一条，顺带覆盖 CHECK 旧值
+old_rows = [
+    ("session_turn", old_card, 0.5, "partial", "抽卡来源", "ai"),
+    ("gate_attempt", None, 0.75, "binary", "闸门", "system"),
+    ("gate_open", None, None, "none", None, "user"),
+    ("quiz_answer", None, 1.0, "binary", "测验", "system"),
+    ("manual_mark", None, None, "disputed", "手工", "user"),
+]
+# ⚠️ 这里必须用 v8 形状的裸 SQL 造数据：新版 store.add_evidence 已经会写 node_id 列，
+# 拿它往 v8 老库里插会报 `table evidence has no column named node_id`。
+for kind, cid, grade, gkind, detail, src in old_rows:
+    db.insert(
+        old,
+        "evidence",
+        {
+            "kind": kind,
+            "card_id": cid,
+            "session_id": old_session,
+            "grade": grade,
+            "grade_kind": gkind,
+            "detail": detail,
+            "source": src,
+            "created_at": db.utcnow(),
+        },
+    )
+old.commit()
+snapshot = db.rows(
+    old,
+    "SELECT id, kind, card_id, problem_id, session_id, message_id, grade, grade_kind, detail, source, created_at "
+    "FROM evidence ORDER BY id",
+)
+harness.check("老库写了 5 条旧 kind", len(snapshot) == 5, str(len(snapshot)))
+old.close()
+
+up = db.connect(legacy_settings.db_path)
+# 升级要用**完整**的迁移目录：legacy 里只有 <9 的文件，拿它跑当然什么都不发生。
+ran = db.migrate(up, MIGRATIONS)
+harness.check("老库升到 v9", any(name.startswith("0009") for name in ran), str(ran))
+
+migrated = db.rows(
+    up,
+    "SELECT id, kind, card_id, problem_id, session_id, message_id, grade, grade_kind, detail, source, created_at "
+    "FROM evidence ORDER BY id",
+)
+harness.check("旧行逐字段一字不差", migrated == snapshot, f"{migrated} != {snapshot}")
+harness.check("新列 node_id 全为 NULL", all(row["node_id"] is None for row in db.rows(up, "SELECT node_id FROM evidence")))
+try:
+    store.add_evidence(up, "tutor_skip", session_id=old_session, node_id=None)
+    harness.check("新 kind 在升级后的老库里可写", True)
+except Exception as exc:  # noqa: BLE001 —— 失败原因原样打出来
+    harness.check("新 kind 在升级后的老库里可写", False, f"{type(exc).__name__}: {exc}")
+harness.check(
+    "evidence_old 已删",
+    db.one(up, "SELECT name FROM sqlite_master WHERE name = 'evidence_old'") is None,
+)
+harness.check(
+    "evidence 三个索引齐了",
+    {row["name"] for row in up.execute("PRAGMA index_list(evidence)")}
+    == {"ix_evidence_card", "ix_evidence_session_kind", "ix_evidence_node"},
+    str(sorted(row["name"] for row in up.execute("PRAGMA index_list(evidence)"))),
+)
+up.close()
+
+conn.close()
+sys.exit(harness.finish("m16_02_migration"))

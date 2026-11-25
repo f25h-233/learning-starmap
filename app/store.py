@@ -655,6 +655,7 @@ def add_evidence(
     *,
     card_id: int | None = None,
     problem_id: int | None = None,
+    node_id: int | None = None,          # M1.6：核查落在哪个知识点上
     session_id: int | None = None,
     message_id: int | None = None,
     grade: float | None = None,
@@ -670,6 +671,7 @@ def add_evidence(
                 "kind": kind,
                 "card_id": card_id,
                 "problem_id": problem_id,
+                "node_id": node_id,
                 "session_id": session_id,
                 "message_id": message_id,
                 "grade": grade,
@@ -837,3 +839,86 @@ def like_search_messages(
     sql += " ORDER BY m.id DESC LIMIT ?"
     params.append(limit)
     return rows(conn, sql, params)
+
+
+# ══════════════════════════════════════════════════════════════════
+# 本场学习记录（session_receipt）：预览 → 确认 → 保存两道门
+# ══════════════════════════════════════════════════════════════════
+
+
+def save_receipt(
+    conn,
+    session_id: int,
+    payload: dict,
+    *,
+    status: str = "preview",
+    model: str | None = None,
+) -> int:
+    """写一份收据（同一场只有一份，写就覆盖）。
+
+    两道门靠 status 表达：`preview` 是模型/代码生成但用户还没确认的版本，
+    `saved` 是用户点过「确认保存」的版本。只有 saved 会出现在「已保存」列表里。
+    """
+    now = utcnow()
+    saved_at = now if status == "saved" else None
+    payload_json = json.dumps(payload, ensure_ascii=False)
+    existing = one(conn, "SELECT id FROM session_receipt WHERE session_id = ?", (session_id,))
+    if existing:
+        with conn:
+            conn.execute(
+                "UPDATE session_receipt SET status = ?, payload_json = ?, model = ?, saved_at = ? WHERE id = ?",
+                (status, payload_json, model, saved_at or None, int(existing["id"])),
+            )
+        return int(existing["id"])
+    with conn:
+        return insert(
+            conn,
+            "session_receipt",
+            {
+                "session_id": session_id,
+                "status": status,
+                "payload_json": payload_json,
+                "model": model,
+                "created_at": now,
+                "saved_at": saved_at,
+            },
+        )
+
+
+def get_receipt(conn, session_id: int) -> dict | None:
+    row = one(conn, "SELECT * FROM session_receipt WHERE session_id = ?", (session_id,))
+    if row is None:
+        return None
+    try:
+        row["payload"] = json.loads(row.get("payload_json") or "{}")
+    except Exception:
+        row["payload"] = {}
+    return row
+
+
+# ══════════════════════════════════════════════════════════════════
+# 教学状态的投影（message.meta.tutor）：折叠只读最后一条
+# ══════════════════════════════════════════════════════════════════
+
+
+def latest_tutor_meta(conn, session_id: int) -> dict | None:
+    """这一场最新一条带教学状态的消息。
+
+    状态是**投影**、日志是真相源：每轮把整个 TutorState 写进 meta.tutor，
+    下一轮读最后一条即得——O(1)，不随会话变长而变慢（spec M1.6-2 的增量折叠）。
+    """
+    row = one(
+        conn,
+        "SELECT id, meta_json FROM message "
+        "WHERE session_id = ? AND role = 'assistant' "
+        "  AND meta_json IS NOT NULL AND meta_json LIKE '%\"tutor\"%' "
+        "ORDER BY id DESC LIMIT 1",
+        (session_id,),
+    )
+    if row is None:
+        return None
+    try:
+        meta = json.loads(row.get("meta_json") or "{}")
+    except Exception:
+        return None
+    return {"message_id": int(row["id"]), "tutor": meta.get("tutor")}
