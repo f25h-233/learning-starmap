@@ -831,14 +831,16 @@ def note_user_turn(state: TutorState, text: str, *, has_images: bool = False) ->
 
 # ── 状态块（GC27：拼进 user 消息，绝不进 system） ─────────────────────
 
-# 裁剪顺序：越小越先被裁（spec §6.7 M1.6-4 的固定优先级）
+# 裁剪顺序：越小越先被裁（spec §6.7 M1.6-4 的固定优先级）。
+# **「永不裁」的唯一机制就是「标签不在这里」**——`render_state` 只按这张表删行。
+# 想保护某一行：给它一个**不在 TRIM_ORDER 里**的标签。
+# （这里曾有一个 NEVER_TRIM 常量，`render_state` 从没读过它——是只会骗后来人的装饰。
+#  复审指出后已删除，别再把它加回来。）
 TRIM_ORDER = ("research", "back", "skip", "evidence", "prereq")
-# 这些行永不裁
-NEVER_TRIM = ("state", "goal", "step", "action", "standard", "verdict", "force", "warn")
 
 
 def _state_lines(state: TutorState, cfg: TutorConfig) -> list[tuple[str, str]]:
-    """(优先级标签, 文本)。标签用于裁剪排序；NEVER_TRIM 里的不会被裁。"""
+    """(优先级标签, 文本)。标签用于裁剪排序；标签**不在 TRIM_ORDER** 里的行永不裁。"""
     lines: list[tuple[str, str]] = []
     total = state.total or 1
     step = state.step
@@ -852,7 +854,7 @@ def _state_lines(state: TutorState, cfg: TutorConfig) -> list[tuple[str, str]]:
     # 当前目标：**必须渲染**。`retarget` 一键出口只改 `state.goal`，若状态块不写它，
     # 模型在下一轮就看不到新目标（只能从 assistant 历史里猜），而【原目标】那行还挂着旧的
     # ——权威状态与历史互相矛盾，正是 D7「依据必须描述结果」的反面。
-    # 放在 step 之前、用 NEVER_TRIM 的标签：目标是关键行，预算再紧也不许裁。
+    # 放在 step 之前；标签 `goal` **不在 TRIM_ORDER 里** → 预算再紧也不会被裁。
     if state.goal:
         lines.append(("goal", f"【当前目标】{state.goal}"))
     if state.original_goal:

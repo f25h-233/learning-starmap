@@ -184,11 +184,22 @@ harness.check(".btn[hidden] 也有显式样式（.btn 是 inline-block，会盖�
 print("⑧b 出口条必须接进会话主链路（I2：只在首屏刷新 = 真实会话里根本没有这条）")
 # 反例（T4 同型回归）：`bindTutorEscape` 只在首屏跑一次。用户聊到第 3 次失败、
 # 服务端已算出 at_threshold=true，但条子不在页面上——功能在真实会话里不存在。
-_done_branch = APP_JS.split("evt.type === 'done'")
-harness.check("done 分支存在（否则下面的切片是空的）", len(_done_branch) == 2, str(len(_done_branch)))
-harness.check("stream 的 done 分支会刷新出口条",
-              len(_done_branch) == 2 and "refreshTutorEscape" in _done_branch[1][:1200],
-              "done 分支里没有刷新调用")
+#
+# ⚠️ 不能用「从 done 起往后 N 个字符」做探针——那是**文本窗口，不是分支作用域**。
+#    复审实测：把 `refreshTutorEscape(...)` 挪进紧随其后的 error 分支，窗口里仍有这串字，
+#    全绿。真正的分支边界是 `done` 起点到 `error` 起点之间。
+_done_idx = APP_JS.index("evt.type === 'done'") if "evt.type === 'done'" in APP_JS else -1
+_err_idx = APP_JS.index("evt.type === 'error'", _done_idx) if _done_idx >= 0 else -1
+harness.check("done / error 两个分支标记都在（否则下面的切片没有意义）",
+              _done_idx >= 0 and _err_idx > _done_idx, f"{_done_idx} / {_err_idx}")
+_done_body = APP_JS[_done_idx:_err_idx] if _done_idx >= 0 and _err_idx > _done_idx else ""
+harness.check("stream 的 done 分支体里会刷新出口条",
+              "refreshTutorEscape(" in _done_body,
+              "done 分支作用域内没有刷新调用")
+# 反向：error 分支里不该有它（防止「挪进 error 也算数」那种假绿）。
+_err_body = APP_JS[_err_idx:_err_idx + 400] if _err_idx >= 0 else ""
+harness.check("刷新调用没有被挪进 error 分支",
+              "refreshTutorEscape(" not in _err_body, _err_body[:160])
 # 首屏那次也要在（否则打开一个已经到阈值/已暂停的会话，条子要等发了消息才出现）。
 _bind_body = APP_JS.split("function bindTutorEscape")[1].split("\n}\n")[0] \
     if "function bindTutorEscape" in APP_JS else ""
@@ -235,18 +246,29 @@ vm.createContext(sb); vm.runInContext(src, sb);
 })().catch((e) => { process.stdout.write(JSON.stringify({ error: String(e && e.message || e) })); });
 """
 import json as _json
+import shutil as _shutil
 import subprocess as _sp
 import tempfile as _tmp
+
+# ⚠️ 缺 node 时**不许整崩**：那会让后面的断言一条都跑不到（ASSERT FAIL 和 CRASH 是两回事）。
+NODE = _shutil.which("node")
+if NODE is None:
+    print("  [SKIP] 本机没有 node，⑧b2 的 JS 行为探针与语法检查跳过（不算失败）")
 
 _probe_path = Path(_tmp.mkdtemp(prefix="t5probe-")) / "probe.js"
 _probe_path.write_text(_PROBE, encoding="utf-8")
 
 
 def _run_probe(payload: dict) -> dict:
-    out = _sp.run(
-        ["node", str(_probe_path), str(ROOT / "static" / "app.js"), _json.dumps(payload)],
-        capture_output=True, text=True, encoding="utf-8", timeout=60,
-    )
+    if NODE is None:
+        return {}
+    try:
+        out = _sp.run(
+            [NODE, str(_probe_path), str(ROOT / "static" / "app.js"), _json.dumps(payload)],
+            capture_output=True, text=True, encoding="utf-8", timeout=30,
+        )
+    except (_sp.TimeoutExpired, OSError):
+        return {}
     try:
         return _json.loads(out.stdout or "{}")
     except Exception:
@@ -257,26 +279,42 @@ def _run_probe(payload: dict) -> dict:
 #    （`state.phase in ("WAIT_FEEDBACK","DEGRADED")`），只有 `paused` 为 True。
 #    第一版这里给了 show_escape=True，导致「暂停时不许把整条藏掉」根本测不到
 #    （变异 H 实测仍绿）——夹具不真实，断言就是空的。
-_paused_view = _run_probe({"enabled": True, "show_escape": False,
-                           "at_threshold": True, "paused": True})
-harness.check("暂停态：条子可见（H 的回归闸）", _paused_view.get("boxHidden") is False,
-              str(_paused_view)[:200])
-harness.check("暂停态：只露 resume",
-              _paused_view.get("buttons") == {"skip": True, "pause": True,
-                                              "resume": False, "retarget": True},
-              str(_paused_view.get("buttons")))
-harness.check("暂停态：文案让人知道点「继续」", "继续" in str(_paused_view.get("head")),
-              str(_paused_view.get("head")))
-_normal_view = _run_probe({"enabled": True, "show_escape": True,
-                           "at_threshold": True, "paused": False})
-harness.check("非暂停态：跳过/暂停/换目标可见、resume 藏起来",
-              _normal_view.get("buttons") == {"skip": False, "pause": False,
-                                              "resume": True, "retarget": False},
-              str(_normal_view.get("buttons")))
-harness.check("到阈值时文案提示换出口", "换个出口" in str(_normal_view.get("head")),
-              str(_normal_view.get("head")))
-_off_view = _run_probe({"enabled": False})
-harness.check("引导关掉：整条藏掉", _off_view.get("boxHidden") is True, str(_off_view)[:150])
+if NODE is None:
+    # 没有 node 就没有行为探针可言——但也**不许**把它算成「通过」之外的任何状态：
+    # 这几条断言在本机不可判定，跳过并明说（不伪造绿）。
+    print("  [SKIP] ⑧b2 全部（没有 node）")
+else:
+    _paused_view = _run_probe({"enabled": True, "show_escape": False,
+                               "at_threshold": True, "paused": True})
+    harness.check("暂停态：条子可见（H 的回归闸）", _paused_view.get("boxHidden") is False,
+                  str(_paused_view)[:200])
+    harness.check("暂停态：只露 resume",
+                  _paused_view.get("buttons") == {"skip": True, "pause": True,
+                                                  "resume": False, "retarget": True},
+                  str(_paused_view.get("buttons")))
+    harness.check("暂停态：文案让人知道点「继续」", "继续" in str(_paused_view.get("head")),
+                  str(_paused_view.get("head")))
+    _normal_view = _run_probe({"enabled": True, "show_escape": True,
+                               "at_threshold": True, "paused": False})
+    harness.check("非暂停态：跳过/暂停/换目标可见、resume 藏起来",
+                  _normal_view.get("buttons") == {"skip": False, "pause": False,
+                                                  "resume": True, "retarget": False},
+                  str(_normal_view.get("buttons")))
+    harness.check("到阈值时文案提示换出口", "换个出口" in str(_normal_view.get("head")),
+                  str(_normal_view.get("head")))
+    _off_view = _run_probe({"enabled": False})
+    harness.check("引导关掉：整条藏掉", _off_view.get("boxHidden") is True, str(_off_view)[:150])
+
+# 语法检查：node 在就用它（capture + timeout），不在就明说跳过——**不许未捕获崩掉**。
+if NODE is None:
+    print("  [SKIP] app.js 语法检查（没有 node）")
+else:
+    try:
+        _syn = _sp.run([NODE, "--check", str(ROOT / "static" / "app.js")],
+                       capture_output=True, text=True, encoding="utf-8", timeout=30)
+        harness.check("app.js 语法正确", _syn.returncode == 0, (_syn.stderr or "")[:200])
+    except (_sp.TimeoutExpired, OSError) as exc:
+        harness.check("app.js 语法检查没超时/没崩", False, str(exc)[:200])
 
 print("⑧c 状态块渲染**当前目标**（I1：换完目标模型看不到）")
 _goal_state = tutor.TutorState(
@@ -289,9 +327,14 @@ _goal_state = tutor.TutorState(
 _goal_block = tutor.render_state(_goal_state, cfg)
 harness.check("状态块里有【当前目标】且是新目标",
               "【当前目标】先把导数定义弄懂" in _goal_block, _goal_block[:220])
-harness.check("当前目标行不被裁（关键行）",
-              "goal" in tutor.NEVER_TRIM and "goal" not in tutor.TRIM_ORDER,
-              f"NEVER_TRIM={tutor.NEVER_TRIM} TRIM_ORDER={tutor.TRIM_ORDER}")
+# 「永不裁」的**唯一**机制是「标签不在 TRIM_ORDER 里」——`render_state` 只按
+# TRIM_ORDER 删行，NEVER_TRIM 那个常量从未被读过（复审核实，已删）。
+# 所以这里断言的是机制本身，不是那个装饰性的常量名。
+harness.check("goal 标签不在可裁白名单里（这是「永不裁」的唯一实现）",
+              "goal" not in tutor.TRIM_ORDER, str(tutor.TRIM_ORDER))
+_goal_tags = {tag for tag, text in tutor._state_lines(_goal_state, cfg)
+              if text.startswith("【当前目标】")}
+harness.check("【当前目标】用的是 goal 标签", _goal_tags == {"goal"}, str(_goal_tags))
 # 超预算时当前目标也得活着（关键行的机械保证）。
 _huge = tutor.TutorState(
     phase="WAIT_FEEDBACK",
@@ -304,6 +347,20 @@ _bl = tutor.render_state(_huge, cfg)
 harness.check("超预算夹具真的超了（否则下一条是空的）",
               len("\n".join(t for _, t in tutor._state_lines(_huge, cfg))) > 600, "")
 harness.check("裁完【当前目标】仍在", "【当前目标】先把导数定义弄懂" in _bl, _bl[:200])
+# ⚠️ 上一条测不出「goal 被塞进 TRIM_ORDER」——夹具里删掉 research 就已经够短了，
+#    裁剪循环在轮到 goal 之前就 break 了（变异实测：把 goal 加进 TRIM_ORDER 仍绿）。
+#    真守卫：造一个**只有 goal 可裁**的夹具（没有 research/back/skip/evidence/prereq），
+#    断言它超预算、且裁完之后【当前目标】还在——若 goal 进了白名单，它一定被删。
+_goal_only = tutor.TutorState(
+    phase="WAIT_FEEDBACK",
+    goal="先把导数定义弄懂",
+    steps=[tutor.Step(section="换元", action="动" * 700, standard="你能写出 du=dx")],
+)
+_go_lines = "\n".join(t for _, t in tutor._state_lines(_goal_only, cfg))
+harness.check("goal-only 夹具确实超预算", len(_go_lines) > 600, f"len={len(_go_lines)}")
+harness.check("没有可裁行时宁可超预算，也不丢【当前目标】",
+              "【当前目标】先把导数定义弄懂" in tutor.render_state(_goal_only, cfg),
+              tutor.render_state(_goal_only, cfg)[:200])
 
 print("⑧d 出口消息也进向量索引（I3：第三个入口漏了 index_message）")
 from app.services import indexer as indexer_svc
