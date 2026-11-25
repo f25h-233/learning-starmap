@@ -616,6 +616,12 @@ def apply_actions(
 
 
 def _handle_pause(state, action, *, notes, seq, **_kw) -> None:
+    """暂停**不作废任何证据**（spec M1.6-7）：`paused_phase` 记住原相位，
+    `resume` 原样回去。若暂停也作废，它就成了绕过核查的入口（回退才是那个「重做」）。
+
+    零信息失败也不需要这里单独拦：`note_user_turn` 只对
+    `WAIT_FEEDBACK` / `DEGRADED` 计失败，暂停后说的「今天到这」不进任何计数。
+    """
     if state.phase == "PAUSED":
         notes.append("已经在暂停中")
         return
@@ -705,19 +711,50 @@ def _handle_skip(state, action, *, seq, notes, **_kw) -> None:
     notes.append(f"已跳过这一步（{reason}）。")
 
 
-def _handle_back(state, action, *, seq, notes, **_kw) -> None:
-    raw = (action.args.get("step") or "").strip()
+def _step_index(key: str) -> int:
+    """`换元#2` → 1（0-based）。用于按步清理失败计数。
+
+    认不出序号的 key（`换元` / `换元#` / `换元#二`）一律 -1：
+    `_handle_back` 的清理条件是 `>= target`，而 target 恒为非负，
+    所以坏 key 永远不会被误清——**宁可少清，不可错清**。
+    """
     try:
+        return int(str(key).rsplit("#", 1)[1]) - 1
+    except (IndexError, ValueError):
+        return -1
+
+
+def _handle_back(state, action, *, seq, notes, **_kw) -> None:
+    """只能往回退。**回退之前的核查证据 / 核查结论 / 跳过记录全部作废。**
+
+    作废的实现在 `effective_events`（只取最后一次 back 之后的事件），这里只负责
+    挪指针 + 追加一条 back——**历史 events 一个字都不改写**，仍然读得到。
+    """
+    raw = (action.args.get("step") or "").strip()
+    # ⚠️ 必须是 `isdecimal` 而不是 `isdigit`：`'²'.isdigit()` 是 True 而 `int('²')` 抛
+    #    `ValueError` → 整轮 500。`step` 来自模型正文（`@@TUTOR action=back step=…`），
+    #    模型吐一个上标数字就能把整轮打挂。与 T3-R20 / T6-⑤a 是同一类坏输入。
+    if raw.isdecimal():
         target = int(raw) - 1
-    except ValueError:
+    else:
         target = state.current - 1
-    if target < 0 or target >= state.current:
+    if target < 0:
+        notes.append("已经在第 1 步，退不回去了。")
+        return
+    if target >= state.current:
         notes.append("只能往回退，不能往前跳。")
         return
+
     state.current = target
     state.phase = "WAIT_FEEDBACK"
+    # 退到的那一步和它之后所有步的失败计数一并清掉——回退是重做，不是失忆，
+    # 但也不能让「重做」还背着旧的失败次数直接触发强制出口。
+    # ⚠️ 只清 `>= target`：**目标步之前的一律保留**。写成「全清」会让用户
+    #    靠回退洗掉阈值；写成「只清目标步」会让第 3 步的失败跟着重做一起算。
+    for key in [k for k in state.fails if _step_index(k) >= target]:
+        state.fails.pop(key, None)
     _append(state, "back", seq=seq, to=target + 1)
-    notes.append(f"已回到第 {target + 1} 步；之前那几步的核查结论作废，要重新核。")
+    notes.append(f"已回到第 {target + 1} 步；这一步之后（含回退前）的核查结论与跳过记录都作废，要重新核。")
 
 
 def _handle_verify(state, action, *, text, user_text, has_images, seq, notes, **_kw) -> None:
