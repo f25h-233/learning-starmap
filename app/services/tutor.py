@@ -938,16 +938,22 @@ def persist(conn, state: TutorState, *, session_id: int, message_id: int | None 
     只认 agent 侧的事件（verify / skip / attempt）；plan/advance/back/pause 是编排
     动作，不是证据。**幂等**：靠 state.persisted 水位，同一条事件写不进第二次。
 
-    **写成功之后才推进水位**：先推进再写，写行时抛错会把那批事件永久标记成已写，
-    证据就静默丢了（回退/重试也补不回来）。调用方的顺序因此必须是
-    「落 assistant 消息 → persist → 把推进过的状态 dump 进 meta」；
+    **逐条写成功之后才推进水位**（`state.persisted` 跟着 `index` 走）：
+    先推进再写，写行时抛错会把那批事件永久标记成已写，证据就静默丢了
+    （回退/重试也补不回来）；末尾一次性推进也不行——第二条抛错时第一条已经落库，
+    水位却停着，下一轮会把第一条再写一遍。
+    调用方的顺序因此必须是「落 assistant 消息 → persist → 把推进过的状态 dump 进 meta」；
     写成「先 dump 再 persist」的话 meta 里是旧水位，下一轮 fold 会重写一遍
     （实测 3 轮 = 2 行 evidence）。
     """
     written = 0
-    for event in state.events[state.persisted:]:
+    index = state.persisted
+    while index < len(state.events):
+        event = state.events[index]
+        index += 1
         kind = _EVIDENCE_KIND.get(str(event.get("kind") or ""))
         if kind is None:
+            state.persisted = index   # 编排动作不是证据，但水位也要越过它
             continue
         verdict = norm_verdict(event.get("verdict", "")) if event.get("kind") == "verify" else ""
         if event.get("kind") == "verify":
@@ -972,6 +978,6 @@ def persist(conn, state: TutorState, *, session_id: int, message_id: int | None 
             )[:500],
             source="ai",
         )
+        state.persisted = index   # 这一条真的写进去了，水位才越过它
         written += 1
-    state.persisted = len(state.events)
     return written

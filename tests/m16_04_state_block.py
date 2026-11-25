@@ -350,6 +350,17 @@ finally:
 kinds = [e.get("type") for e in events]
 harness.check("有 user 事件", "user" in kinds, str(kinds))
 harness.check("有 done 事件", "done" in kinds, str(kinds))
+# 「模型说的话真的流给前端了」——此前零覆盖：删光 content/reasoning 的吐出也全绿。
+# 只断言「非空」不够（实现改成吐一个空格也能过），要断言**正文里的关键句**。
+_streamed = "".join(e.get("delta") or "" for e in events if e.get("type") == "content")
+harness.check("content 事件把正文流出来了", _streamed.strip() != "", str(kinds))
+harness.check("流出来的正文含关键句（不是随便吐了点东西）",
+              "判型" in _streamed and "【请执行】y" in _streamed, _streamed[:120])
+# ⚠️ 不是「events[-1] 是 done」：main.py 的 event_stream 在 done 之后还会补一个
+#    `{"type": "end"}` 收尾标记（前端靠它判流结束）。所以正确语义是「done 之后只剩 end」。
+harness.check("done 之后只剩 end 收尾",
+              [e.get("type") for e in events][-2:] == ["done", "end"],
+              str([e.get("type") for e in events]))
 harness.check("done 带 tutor 字段",
               any(e.get("tutor") for e in events if e.get("type") == "done"),
               str([e for e in events if e.get("type") == "done"]))
@@ -362,41 +373,93 @@ s_user = [m for m in stream_captured[0] if m["role"] == "user"][-1]
 s_body = s_user["content"] if isinstance(s_user["content"], str) else s_user["content"][0]["text"]
 harness.check("流式那条也带状态块", s_body.startswith("【当前板块】"), s_body[:60])
 
+print("⑫b 流式入口的 note_user_turn 也接了线")
+# ⑪b 只钉住 send_turn 那侧（chat.py:135）；把 stream_turn 的 note_user_turn 删掉，
+# 此前整套测试全绿——流式是真实主路径（前端默认走它），不能只靠非流式那条覆盖。
+sid7 = store.create_session(conn, mid, title="流式零信息")
+_turn(sid7, "开始", STEP + "@@TUTOR action=plan step=1")
+harness.check("流式夹具相位在 WAIT_FEEDBACK", tutor.fold(conn, sid7).phase == "WAIT_FEEDBACK",
+              tutor.fold(conn, sid7).phase)
+harness.set_mock_response(settings, "chat", "再想想分母是不是也趋零。")
+with client.stream(
+    "POST", f"/api/chat/{sid7}/stream", json={"text": "还是不行", "extract": False}
+) as _r:
+    for _line in _r.iter_lines():
+        pass  # 读完即可；这里只关心副作用
+st7 = tutor.fold(conn, sid7)
+harness.check("流式路径的零信息也计了失败", st7.fail_count() == 1, str(st7.fails))
+
 print("⑬ 关键行守卫：关键行的标签不在可裁白名单里（真超预算才算数）")
 # 这条不是「把 standard 塞进 TRIM_ORDER 看看」——那样等于把产品规则改坏去测一个
 # 不存在的场景。要钉的是**结构不变量**：`_state_lines` 给关键行用的标签，
 # 永远不在 TRIM_ORDER 里。①先验证夹具真的会触发裁剪，②再验证关键行标签不在白名单。
-_trim_tags = {tag for tag, _ in tutor._state_lines(
-    tutor.TutorState(
-        phase="WAIT_FEEDBACK",
-        steps=[tutor.Step(section="换元", goal="g", action="动" * 400,
-                          standard="你能写出 du=dx")],
-        pending_no_info_at="换元#1",
-    ),
-    cfg,
-)}
-_key_tags = {tag for tag, text in tutor._state_lines(
-    tutor.TutorState(
-        phase="WAIT_FEEDBACK",
-        steps=[tutor.Step(section="换元", action="动" * 400, standard="你能写出 du=dx")],
-    ),
-    cfg,
-) if text.startswith(("【当前板块】", "【本步目标】", "【请执行】", "【合格标准】", "【核查结论】"))}
-harness.check("关键行确实存在（不是空集合）", bool(_key_tags), str(_key_tags))
-harness.check("关键行的标签都不在 TRIM_ORDER 里",
-              not (_key_tags & set(tutor.TRIM_ORDER)), f"{_key_tags} ∩ {set(tutor.TRIM_ORDER)}")
-# 真超预算时关键行仍在（用 ②b 已证明会裁的尺寸）
 _split = tutor.TutorState(
     phase="WAIT_FEEDBACK",
     steps=[tutor.Step(section="换元", action="动" * 400, standard="你能写出 du=dx")],
     events=[{"kind": "skip", "step": "换元#1", "reason": "很长" * 300}],
     research={"换元#1": 3},
 )
+_key_tags = {
+    tag for tag, text in tutor._state_lines(_split, cfg)
+    if text.startswith(("【当前板块】", "【本步目标】", "【请执行】", "【合格标准】", "【核查结论】"))
+}
+harness.check("关键行确实存在（不是空集合）", bool(_key_tags), str(_key_tags))
+harness.check("关键行的标签都不在 TRIM_ORDER 里",
+              not (_key_tags & set(tutor.TRIM_ORDER)), f"{_key_tags} ∩ {set(tutor.TRIM_ORDER)}")
 guarded = tutor.render_state(_split, cfg)
 harness.check("超预算夹具本身超了（否则下面两条是空的）",
               len("\n".join(t for _, t in tutor._state_lines(_split, cfg))) > 600, "")
 harness.check("【合格标准】仍在", "【合格标准】" in guarded, guarded[:200])
 harness.check("【请执行】仍在", "【请执行】" in guarded, guarded[:200])
+
+print("⑭ persist 内部：写失败时水位不许推进")
+# 调用方（chat.py）的顺序已钉住，但 persist **自己内部**的顺序此前零覆盖：
+# 改成「先推进后写」整套仍然全绿 → 下一个人重构 persist 时会静默退化。
+# 这里直接注入会抛错的 add_evidence，断言水位停在 0。
+from app import store as store_mod
+
+_p_state = tutor.TutorState(phase="VERIFY", events=[
+    {"kind": "verify", "step": "A#1", "verdict": "通过", "seq": 1},
+])
+_orig_add_evidence = store_mod.add_evidence
+
+
+def _boom(*_a, **_k):
+    raise RuntimeError("写库失败")
+
+
+store_mod.add_evidence = _boom
+try:
+    try:
+        tutor.persist(conn, _p_state, session_id=sid, message_id=None)
+        harness.check("应当抛错", False, "没抛")
+    except RuntimeError:
+        harness.check("抛错了", True)
+finally:
+    store_mod.add_evidence = _orig_add_evidence
+harness.check("水位停在 0（没被推进）", _p_state.persisted == 0, str(_p_state.persisted))
+
+# 第二条失败时：第一条已经落库，水位必须停在 1（不是 0、也不是 2）——否则第一条会被重写
+_p2 = tutor.TutorState(phase="VERIFY", events=[
+    {"kind": "verify", "step": "A#1", "verdict": "通过", "seq": 1},
+    {"kind": "verify", "step": "A#2", "verdict": "通过", "seq": 2},
+])
+_calls = {"n": 0}
+def _boom_second(*a, **k):
+    _calls["n"] += 1
+    if _calls["n"] == 2:
+        raise RuntimeError("第二条失败")
+    return _orig_add_evidence(*a, **k)
+
+store_mod.add_evidence = _boom_second
+try:
+    try:
+        tutor.persist(conn, _p2, session_id=sid, message_id=None)
+    except RuntimeError:
+        pass
+finally:
+    store_mod.add_evidence = _orig_add_evidence
+harness.check("第二条失败时水位停在 1（第一条不会被重写）", _p2.persisted == 1, str(_p2.persisted))
 
 print("⑨ 配置页可见（GC28）")
 g = client.get("/api/config/tutor")
