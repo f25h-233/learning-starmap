@@ -270,6 +270,9 @@ def user_escape(
     )
     tutor.persist(conn, new_state, session_id=session_id, message_id=int(message["id"]))
     _write_meta(conn, int(message["id"]), {"tutor": new_state.dump(), "notes": [note]})
+    # 与 `send_turn` / `stream_turn` 一致：落库的消息都要进增量索引，
+    # 否则第三个入口写的消息在检索里查不到（审查 I3）。
+    indexer.index_message(conn, settings, message)
     return {"ok": True, "note": note, "phase": new_state.phase,
             "message_id": int(message["id"]), "goal": new_state.goal}
 

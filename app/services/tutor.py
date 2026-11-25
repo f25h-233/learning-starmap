@@ -834,7 +834,7 @@ def note_user_turn(state: TutorState, text: str, *, has_images: bool = False) ->
 # 裁剪顺序：越小越先被裁（spec §6.7 M1.6-4 的固定优先级）
 TRIM_ORDER = ("research", "back", "skip", "evidence", "prereq")
 # 这些行永不裁
-NEVER_TRIM = ("state", "step", "action", "standard", "verdict", "force", "warn")
+NEVER_TRIM = ("state", "goal", "step", "action", "standard", "verdict", "force", "warn")
 
 
 def _state_lines(state: TutorState, cfg: TutorConfig) -> list[tuple[str, str]]:
@@ -849,6 +849,12 @@ def _state_lines(state: TutorState, cfg: TutorConfig) -> list[tuple[str, str]]:
         head += f" · 本步失败 {fails} 次"
     lines.append(("state", head))
 
+    # 当前目标：**必须渲染**。`retarget` 一键出口只改 `state.goal`，若状态块不写它，
+    # 模型在下一轮就看不到新目标（只能从 assistant 历史里猜），而【原目标】那行还挂着旧的
+    # ——权威状态与历史互相矛盾，正是 D7「依据必须描述结果」的反面。
+    # 放在 step 之前、用 NEVER_TRIM 的标签：目标是关键行，预算再紧也不许裁。
+    if state.goal:
+        lines.append(("goal", f"【当前目标】{state.goal}"))
     if state.original_goal:
         lines.append(("prereq", f"【原目标】{state.original_goal}（补完前置自动恢复）"))
     if step:
@@ -1076,6 +1082,11 @@ def user_escape(
         return state, note
 
     before = len(state.events)
+    # ⚠️ `has_images=True` 是**故意的谎报**，T6/T7 不许拿它当事实用：
+    #    `apply_actions` 里 `has_images` 的唯一用途是「带附件的回复不算零信息」
+    #    （`note_user_turn` 那条路），而一键出口**根本不经过** `note_user_turn`——
+    #    所以这个值在当前位置没有任何消费者，传 True 只是沿 brief 的写法。
+    #    若 T6 把闸门加在 `apply_actions` 层并用这个事实，会被这里骗过去。
     new_state, notes = apply_actions(
         state, batch, text="", user_text="", has_images=True, seq=seq, cfg=cfg,
     )

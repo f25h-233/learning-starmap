@@ -590,6 +590,10 @@ function bindComposer(sessionId) {
             ui.article.appendChild(meta);
           }
           scrollDown(false);
+          // 每轮结束都问一次服务端「现在该不该露出出口条」。
+          // 只靠首屏那次刷新的话，聊到失败阈值时条子根本不在页面上——
+          // 用户还是得打字，这个功能在真实会话里等于不存在（T4 同型回归）。
+          refreshTutorEscape(sessionId);
         } else if (evt.type === 'error') {
           errMessage = evt.message || '出错了';
         }

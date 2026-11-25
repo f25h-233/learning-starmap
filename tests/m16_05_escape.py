@@ -74,6 +74,15 @@ harness.check("200", resp.status_code == 200, resp.text[:200])
 harness.check("相位进 NEXT_STEP", resp.json()["phase"] == "NEXT_STEP", resp.json().get("phase"))
 skip_row = store.latest_tutor_meta(conn, sid)
 harness.check("下一轮读得到（落库了）", skip_row is not None, str(skip_row))
+# ⚠️ 「落库了」不能只看 `is not None`：删掉 `_write_meta` 之后，fold 会落回**上一轮
+#    plan 的那条消息**，`is not None` 仍然为真（实测过：这条是空守卫）。
+#    真正的判据是「最新 meta 里是**新**相位」，而上一轮是 WAIT_FEEDBACK。
+harness.check("落库的 meta 是**新**相位（不是上一轮 plan 的 WAIT_FEEDBACK）",
+              (skip_row or {}).get("tutor", {}).get("phase") == "NEXT_STEP",
+              str((skip_row or {}).get("tutor", {}).get("phase")))
+harness.check("最新 meta 就是这次跳过写的那条消息",
+              (skip_row or {}).get("message_id") == int(resp.json()["message_id"]),
+              f"{ (skip_row or {}).get('message_id') } vs {resp.json().get('message_id')}")
 after_evidence = db.scalar(conn, "SELECT COUNT(*) FROM evidence WHERE session_id = ? AND kind='tutor_skip'", (sid,), 0)
 harness.check("写了 tutor_skip 证据", after_evidence == before_evidence + 1, f"{before_evidence}→{after_evidence}")
 harness.check("reason 进了账",
@@ -139,6 +148,16 @@ harness.check("at_threshold", info.get("at_threshold") is True, str(info))
 harness.check("fails = 3", info.get("fails") == 3, str(info.get("fails")))
 low = client.get(f"/api/chat/{fresh('没到阈值', fails=1)}/tutor").json()
 harness.check("没到阈值时 at_threshold=False", low.get("at_threshold") is False, str(low))
+# show_escape 也要两侧：WAIT_FEEDBACK 开着、COMPLETE 关着。
+# 只测「有步骤时 true」的话，把字段写死成 True 也绿（审查实测）。
+harness.check("WAIT_FEEDBACK 时 show_escape=True", info.get("show_escape") is True, str(info.get("show_escape")))
+sid_done = fresh("完成后", fails=3)
+_done_state = tutor.fold(conn, sid_done)
+_done_state.phase = "COMPLETE"
+store.add_message(conn, sid_done, "assistant", "（完成）", meta={"tutor": _done_state.dump()})
+done_info = client.get(f"/api/chat/{sid_done}/tutor").json()
+harness.check("COMPLETE 时 show_escape=False", done_info.get("show_escape") is False,
+              str(done_info.get("show_escape")))
 
 print("⑦ 关掉引导 → 整条出口链都关")
 tutor.set_enabled(conn, False)
@@ -159,14 +178,150 @@ harness.check("绑定了 bindTutorEscape", "bindTutorEscape(" in CHAT_HTML, "")
 harness.check("JS 有 tutorEscape", "function tutorEscape" in APP_JS, "")
 harness.check("JS 有 refreshTutorEscape", "function refreshTutorEscape" in APP_JS, "")
 harness.check(".tutor-escape[hidden] 有显式样式", ".tutor-escape[hidden]" in CSS, "")
-# 暂停态必须把「暂停」换成「继续」：点还在的 pause 只会 400，用户看不出能出来。
-# 探针选「按 dataset.escape 与 'resume' 比较」这一句——只写死 'resume' 不够，
-# 字符串出现在任何地方都能过，测不到「真的在切按钮」。
-harness.check("JS 暂停态按 data.paused 切按钮",
-              "data.paused" in APP_JS and "dataset.escape !== 'resume'" in APP_JS,
-              "需要 paused 分支 + 按 escape 名切换")
 harness.check(".btn[hidden] 也有显式样式（.btn 是 inline-block，会盖掉 [hidden]）",
               ".tutor-escape .btn[hidden]" in CSS, "")
+
+print("⑧b 出口条必须接进会话主链路（I2：只在首屏刷新 = 真实会话里根本没有这条）")
+# 反例（T4 同型回归）：`bindTutorEscape` 只在首屏跑一次。用户聊到第 3 次失败、
+# 服务端已算出 at_threshold=true，但条子不在页面上——功能在真实会话里不存在。
+_done_branch = APP_JS.split("evt.type === 'done'")
+harness.check("done 分支存在（否则下面的切片是空的）", len(_done_branch) == 2, str(len(_done_branch)))
+harness.check("stream 的 done 分支会刷新出口条",
+              len(_done_branch) == 2 and "refreshTutorEscape" in _done_branch[1][:1200],
+              "done 分支里没有刷新调用")
+# 首屏那次也要在（否则打开一个已经到阈值/已暂停的会话，条子要等发了消息才出现）。
+_bind_body = APP_JS.split("function bindTutorEscape")[1].split("\n}\n")[0] \
+    if "function bindTutorEscape" in APP_JS else ""
+harness.check("bindTutorEscape 自己也刷新一次（首屏）",
+              "refreshTutorEscape(" in _bind_body, _bind_body[-200:])
+
+print("⑧b2 真跑 refreshTutorEscape（字符串探针测不到语义，审查的变异 E 全绿过）")
+# 审查的变异 E（`const paused = false`）让原来的字符串探针全部保持绿色——
+# 「data.paused」这个词出现在任何地方都能过。这里用 node + 最小 DOM 真跑一次函数，
+# 断言的是**行为**：暂停时只有 resume 可见、文案是「继续」那一句。
+_PROBE = r"""
+const fs = require('fs'), vm = require('vm');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const payload = JSON.parse(process.argv[3] || '{}');
+function el(id) {
+  return { id, hidden: false, textContent: '', dataset: {}, style: {},
+    classList: { toggle() {}, add() {}, remove() {} },
+    querySelectorAll: () => [], querySelector: () => null,
+    addEventListener() {}, appendChild() {}, remove() {} };
+}
+const els = {};
+for (const id of ['tutor-escape','tutor-escape-head','composer','image-input',
+                  'composer-thumbs','send-btn','messages','hint']) els[id] = el(id);
+const btns = ['skip','pause','resume','retarget'].map((a) => {
+  const b = el('btn-' + a); b.dataset.escape = a; b.hidden = (a === 'resume'); return b;
+});
+els['tutor-escape'].querySelectorAll = (s) => (s === 'button[data-escape]' ? btns : []);
+const sb = { console, setTimeout, clearTimeout, setInterval, clearInterval,
+  TextDecoder, URL, Promise,
+  fetch: async () => ({ ok: true, status: 200, json: async () => payload }),
+  document: { addEventListener() {}, getElementById: (i) => els[i] || null,
+    querySelectorAll: () => [], querySelector: () => null,
+    createElement: () => el('x'), body: el('body') },
+  navigator: {}, location: { reload() {} } };
+sb.window = { addEventListener() {}, location: { reload() {} }, document: sb.document };
+sb.globalThis = sb;
+vm.createContext(sb); vm.runInContext(src, sb);
+(async () => {
+  await sb.refreshTutorEscape(1);
+  const out = { boxHidden: !!els['tutor-escape'].hidden,
+    head: els['tutor-escape-head'].textContent, buttons: {} };
+  for (const b of btns) out.buttons[b.dataset.escape] = !!b.hidden;
+  process.stdout.write(JSON.stringify(out));
+})().catch((e) => { process.stdout.write(JSON.stringify({ error: String(e && e.message || e) })); });
+"""
+import json as _json
+import subprocess as _sp
+import tempfile as _tmp
+
+_probe_path = Path(_tmp.mkdtemp(prefix="t5probe-")) / "probe.js"
+_probe_path.write_text(_PROBE, encoding="utf-8")
+
+
+def _run_probe(payload: dict) -> dict:
+    out = _sp.run(
+        ["node", str(_probe_path), str(ROOT / "static" / "app.js"), _json.dumps(payload)],
+        capture_output=True, text=True, encoding="utf-8", timeout=60,
+    )
+    try:
+        return _json.loads(out.stdout or "{}")
+    except Exception:
+        return {"error": (out.stdout or "") + (out.stderr or "")[:300]}
+
+
+# ⚠️ 夹具必须照**真实服务端**的返回造：PAUSED 时 `show_escape` 是 **False**
+#    （`state.phase in ("WAIT_FEEDBACK","DEGRADED")`），只有 `paused` 为 True。
+#    第一版这里给了 show_escape=True，导致「暂停时不许把整条藏掉」根本测不到
+#    （变异 H 实测仍绿）——夹具不真实，断言就是空的。
+_paused_view = _run_probe({"enabled": True, "show_escape": False,
+                           "at_threshold": True, "paused": True})
+harness.check("暂停态：条子可见（H 的回归闸）", _paused_view.get("boxHidden") is False,
+              str(_paused_view)[:200])
+harness.check("暂停态：只露 resume",
+              _paused_view.get("buttons") == {"skip": True, "pause": True,
+                                              "resume": False, "retarget": True},
+              str(_paused_view.get("buttons")))
+harness.check("暂停态：文案让人知道点「继续」", "继续" in str(_paused_view.get("head")),
+              str(_paused_view.get("head")))
+_normal_view = _run_probe({"enabled": True, "show_escape": True,
+                           "at_threshold": True, "paused": False})
+harness.check("非暂停态：跳过/暂停/换目标可见、resume 藏起来",
+              _normal_view.get("buttons") == {"skip": False, "pause": False,
+                                              "resume": True, "retarget": False},
+              str(_normal_view.get("buttons")))
+harness.check("到阈值时文案提示换出口", "换个出口" in str(_normal_view.get("head")),
+              str(_normal_view.get("head")))
+_off_view = _run_probe({"enabled": False})
+harness.check("引导关掉：整条藏掉", _off_view.get("boxHidden") is True, str(_off_view)[:150])
+
+print("⑧c 状态块渲染**当前目标**（I1：换完目标模型看不到）")
+_goal_state = tutor.TutorState(
+    phase="WAIT_FEEDBACK",
+    goal="先把导数定义弄懂",
+    original_goal="弄懂洛必达",
+    steps=[tutor.Step(section="判型", goal="先判型", action="1. 代 0", standard="你能说出为什么")],
+    current=0,
+)
+_goal_block = tutor.render_state(_goal_state, cfg)
+harness.check("状态块里有【当前目标】且是新目标",
+              "【当前目标】先把导数定义弄懂" in _goal_block, _goal_block[:220])
+harness.check("当前目标行不被裁（关键行）",
+              "goal" in tutor.NEVER_TRIM and "goal" not in tutor.TRIM_ORDER,
+              f"NEVER_TRIM={tutor.NEVER_TRIM} TRIM_ORDER={tutor.TRIM_ORDER}")
+# 超预算时当前目标也得活着（关键行的机械保证）。
+_huge = tutor.TutorState(
+    phase="WAIT_FEEDBACK",
+    goal="先把导数定义弄懂",
+    steps=[tutor.Step(section="换元", action="动" * 400, standard="你能写出 du=dx")],
+    events=[{"kind": "skip", "step": "换元#1", "reason": "很长" * 300}],
+    research={"换元#1": 3},
+)
+_bl = tutor.render_state(_huge, cfg)
+harness.check("超预算夹具真的超了（否则下一条是空的）",
+              len("\n".join(t for _, t in tutor._state_lines(_huge, cfg))) > 600, "")
+harness.check("裁完【当前目标】仍在", "【当前目标】先把导数定义弄懂" in _bl, _bl[:200])
+
+print("⑧d 出口消息也进向量索引（I3：第三个入口漏了 index_message）")
+from app.services import indexer as indexer_svc
+
+_idx: list[int] = []
+_real_index = indexer_svc.index_message
+# chat.py 里是 `from . import indexer` → 调用点解析的是**模块对象**的属性，
+# 所以 patch `indexer_svc.index_message` 就能抓到（send_turn / stream_turn 同一条路）。
+indexer_svc.index_message = lambda *a, **k: _idx.append(int(a[2]["id"])) or _real_index(*a, **k)
+try:
+    sid_i = fresh("出口索引")
+    ri = client.post(f"/api/chat/{sid_i}/tutor/skip", json={"reason": "索引我"})
+    harness.check("出口 200", ri.status_code == 200, ri.text[:150])
+    harness.check("出口消息被 index_message 收到",
+                  int(ri.json()["message_id"]) in _idx,
+                  f"idx={_idx} mid={ri.json().get('message_id')}")
+finally:
+    indexer_svc.index_message = _real_index
 
 print("⑨ 不调模型：出口路径根本不碰 llm")
 # ⚠️ 不能数 llm_call 表：mock provider 不进 `_log_call`，那条断言在测试环境下恒真（空守卫）。
@@ -179,7 +334,11 @@ orig_complete, orig_stream = chat_svc.complete, chat_svc.llm_stream
 chat_svc.complete = lambda *a, **k: hits.append("complete") or orig_complete(*a, **k)
 chat_svc.llm_stream = lambda *a, **k: hits.append("stream") or orig_stream(*a, **k)
 try:
-    client.post(f"/api/chat/{sid}/tutor/pause", json={})
+    # ⚠️ 必须断言这次 POST **真的成功**：只断言 hits==[] 的话，把出口路径整个
+    #    改成一进来就抛错，hits 当然还是空（实测：审查把桩换成抛错桩，这条仍绿）。
+    ok9 = client.post(f"/api/chat/{sid}/tutor/pause", json={})
+    harness.check("⑨ 那次出口本身成功（否则「零模型调用」是空的）",
+                  ok9.status_code == 200, f"{ok9.status_code} {ok9.text[:120]}")
     harness.check("一键出口零模型调用", hits == [], str(hits))
 finally:
     chat_svc.complete, chat_svc.llm_stream = orig_complete, orig_stream
