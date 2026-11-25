@@ -194,6 +194,25 @@ def _safe_int(value: object, default: int = 0) -> int:
         return default
 
 
+def _load_node_id(value: object) -> int | None:
+    """节点 id 的兜底解析：坏值一律 None，绝不抛。
+
+    `node_id` / `original_node_id` 都来自 `message.meta_json`（历史数据），
+    被污染过一次就永久炸。
+
+    ⚠️ 必须是 `isdecimal` 而不是 `isdigit`：`'²'.isdigit()` 是 True 而
+    `int('²')` 抛 ValueError → `fold()` 崩 → 整场会话 500。
+    与 `_handle_back` 的 `step`、T3-R20 的 `load`、T6-⑤a 的 `seq` 是同一类。
+    """
+    if isinstance(value, bool):          # bool 是 int 的子类，但 True 当 1 没意义
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.isdecimal():
+        return int(value)
+    return None
+
+
 @dataclass(frozen=True)
 class Action:
     name: str
@@ -254,6 +273,7 @@ class TutorState:
             "goal": self.goal,
             "original_goal": self.original_goal,
             "node_id": self.node_id,
+            "original_node_id": self.original_node_id,
             "steps": [s.dump() for s in self.steps],
             "current": self.current,
             "fails": dict(self.fails),
@@ -277,19 +297,8 @@ class TutorState:
         state.phase = phase if phase in PHASES else "INIT"
         state.goal = raw.get("goal") or None
         state.original_goal = raw.get("original_goal") or None
-        node_raw = raw.get("node_id")
-        if isinstance(node_raw, bool):
-            state.node_id = None
-        elif isinstance(node_raw, int):
-            state.node_id = node_raw
-        # ⚠️ 必须是 `isdecimal` 而不是 `isdigit`：`'²'.isdigit()` 是 True 而
-        #    `int('²')` 抛 ValueError → `fold()` 崩 → 整场会话 500。
-        #    `node_id` 来自 `message.meta_json`（历史数据），被污染过一次就永久炸。
-        #    与 `_handle_back` 的 `step`、T3-R20 的 `load`、T6-⑤a 的 `seq` 是同一类。
-        elif isinstance(node_raw, str) and node_raw.isdecimal():
-            state.node_id = int(node_raw)
-        else:
-            state.node_id = None
+        state.node_id = _load_node_id(raw.get("node_id"))
+        state.original_node_id = _load_node_id(raw.get("original_node_id"))
         state.steps = [Step.load(s) for s in raw.get("steps") or [] if isinstance(s, dict)]
         state.current = max(0, min(_safe_int(raw.get("current"), 0), max(0, len(state.steps) - 1)))
         state.fails = {
@@ -1573,9 +1582,16 @@ def apply_prereq(state: TutorState, gap: dict, *, seq: int) -> TutorState:
 
     `node_id` 也随之切到前置节点：核查随后要记在**那个**节点上，
     否则补完前置之后 `tutor_verify` 全记在旧节点上，判断「掌握没有」永远判不出来。
+
+    ⚠️ **切出去就必须能切回来**：原 `node_id` 存进 `original_node_id`，
+    `restore_goal` 补完时切回去。少了这一半，补完前置后继续学原目标时，
+    核查全记在前置节点上——原节点永远攒不到「判过」，将来拿它当前置会**假报缺口**。
+    与 `original_goal` 一样**只存第一次**：嵌套调用不覆盖，回到最外层那个原节点。
     """
     if state.original_goal is None:
         state.original_goal = state.goal
+    if state.original_node_id is None:
+        state.original_node_id = state.node_id
     state.goal = f"先把前置「{gap['title']}」补上"
     if gap.get("id"):
         state.node_id = int(gap["id"])
@@ -1609,6 +1625,16 @@ def restore_goal(state: TutorState) -> TutorState:
     `retarget` 的语义（T5 的 note 原话）是「原来的目标留着，**回头可以换回来**」——
     手动换，不是学完自动换回。不加这道守卫的话，用户说「换成弄懂导数定义」、
     做完这一步 → `phase=COMPLETE` → 目标被静默改回旧的那个，他刚说的新目标就丢了。
+
+    ⚠️ **`goal` 与 `node_id` 是一对，必须一起恢复。** `apply_prereq` 把 `goal` 改成
+    「补前置」时也把 `node_id` 切到了前置节点。只把 goal 改回来、node 留在前置节点上，
+    后果是**继续学原目标时的每一次 verify 都记在前置节点**：原节点永远攒不到「判过」，
+    将来拿它当前置会**假报缺口**。这是「切出去有、切回来没有」的回路断裂。
+
+    两处恢复共用**同一个**守卫，不把 node 的恢复放到守卫外面：`original_node_id`
+    只有 `apply_prereq` 写，而 origin 不是 `prereq`（用户中途 retarget 过）时不该
+    悄悄把节点从当前学习位置挪走——那会让「目标是新的、节点是旧的」这种半截状态
+    落到下一次 `persist`（`evidence.node_id` 记错，正是上面那个病的另一种形态）。
     """
     if (
         state.original_goal
@@ -1618,5 +1644,8 @@ def restore_goal(state: TutorState) -> TutorState:
     ):
         state.goal = state.original_goal
         state.original_goal = None
+        if state.original_node_id is not None:
+            state.node_id = state.original_node_id
+            state.original_node_id = None
         _append(state, "goal_restored", seq=0)
     return state

@@ -186,6 +186,69 @@ harness.check("⑥d original_goal 已被清空", st_d.original_goal is None, str
 harness.check("⑥d 记了 goal_restored", any(e["kind"] == "goal_restored" for e in st_d.events),
               str([e["kind"] for e in st_d.events]))
 
+print("⑦g 补完前置要切回原节点（否则原节点永远攒不到「判过」）")
+# 「切出去有、切回来没有」的回路断裂：`apply_prereq` 把 node_id 切到前置节点，
+# 补完只把 goal 改回来、node 留在前置上 → 继续学原目标时每次 verify 都记在前置，
+# 原节点永远攒不到「判过」，将来拿它当前置会**假报缺口**。
+st_g = tutor.TutorState(phase="DIAGNOSE", node_id=n2, goal="弄懂第一换元法")
+st_g2, _ = tutor.apply_actions(
+    st_g, [tutor.Action("plan", {"step": "1", "goal": "弄懂第一换元法"})],
+    text="【当前板块】x\n【本步目标】y\n【请执行】z\n【合格标准】w",
+    user_text="开始", has_images=False, seq=1, prereq={"id": n1, "title": "直接积分法"},
+)
+harness.check("补前置期间 node_id 切到前置", st_g2.node_id == n1, str(st_g2.node_id))
+harness.check("原节点被暂存", st_g2.original_node_id == n2, str(st_g2.original_node_id))
+
+# 序列化往返（dump/load 都要带上，否则第二轮 fold 回来就丢）。
+# ⚠️ 必须在 `restore_goal` **之前**取快照：它是**就地修改**的，跑完 original_node_id
+#    已被清空、node_id 已切回——拿那时候的 dump 去断言等于测了个空。
+_dump_before = st_g2.dump()
+_back = tutor.TutorState.load(_dump_before)
+harness.check("original_node_id 能 dump/load", _back.original_node_id == n2,
+              str(_back.original_node_id))
+harness.check("node_id 还是前置（没被新字段带坏）", _back.node_id == n1, str(_back.node_id))
+
+st_g2.phase = "COMPLETE"
+st_g3 = tutor.restore_goal(st_g2)
+harness.check("补完切回原节点", st_g3.node_id == n2, str(st_g3.node_id))
+harness.check("暂存清空", st_g3.original_node_id is None, str(st_g3.original_node_id))
+harness.check("目标也恢复", st_g3.goal == "弄懂第一换元法", str(st_g3.goal))
+# 坏输入兜底：与 node_id 同一套（'²'.isdigit() 为 True 但 int() 抛）
+# ⚠️ 用 try/except 包住：`isdigit` 变异体会在这里**抛 ValueError**，不包的话
+#    整个套件崩在 Traceback 上，报告里看不到是哪条断言没过。
+try:
+    _sup = tutor.TutorState.load({"original_node_id": "²"})
+    harness.check("original_node_id='²' 不崩，落成 None", _sup.original_node_id is None,
+                  str(_sup.original_node_id))
+except Exception as exc:  # noqa: BLE001
+    harness.check("original_node_id='²' 不崩，落成 None", False,
+                  f"{type(exc).__name__}: {exc}")
+harness.check("original_node_id='7' 解析成 7",
+              tutor.TutorState.load({"original_node_id": "7"}).original_node_id == 7,
+              str(tutor.TutorState.load({"original_node_id": "7"}).original_node_id))
+# `True` 是 int 的子类：不排除的话会落成一个假的「节点 1」
+try:
+    _bool_orig = tutor.TutorState.load({"original_node_id": True}).original_node_id
+    harness.check("original_node_id=True 不当 1", _bool_orig is None, str(_bool_orig))
+except Exception as exc:  # noqa: BLE001
+    harness.check("original_node_id=True 不当 1", False, f"{type(exc).__name__}: {exc}")
+try:
+    _bool_node = tutor.TutorState.load({"node_id": True}).node_id
+    harness.check("node_id=True 仍不当 1（老守卫没被 helper 改坏）", _bool_node is None, str(_bool_node))
+except Exception as exc:  # noqa: BLE001
+    harness.check("node_id=True 仍不当 1（老守卫没被 helper 改坏）", False,
+                  f"{type(exc).__name__}: {exc}")
+# 嵌套（补前置途中又遇到一个前置）：只存第一次，回到最外层那个原节点
+st_nest = tutor.TutorState(phase="DIAGNOSE", node_id=n2)
+st_nest = tutor.apply_prereq(st_nest, {"id": n1, "title": "直接积分法"}, seq=2)
+st_nest = tutor.apply_prereq(st_nest, {"id": other, "title": "别的小节"}, seq=3)
+harness.check("嵌套不改写 original_node_id", st_nest.original_node_id == n2,
+              str(st_nest.original_node_id))
+harness.check("嵌套后 node_id 在最内层前置", st_nest.node_id == other, str(st_nest.node_id))
+st_nest.phase = "COMPLETE"
+st_nest_r = tutor.restore_goal(st_nest)
+harness.check("嵌套补完也回到最外层原节点", st_nest_r.node_id == n2, str(st_nest_r.node_id))
+
 print("⑦ 补完（COMPLETE）自动恢复原目标")
 st.phase = "COMPLETE"
 restored = tutor.restore_goal(st)
@@ -225,6 +288,26 @@ harness.check("retarget 的 original_goal 留着", st_rt_only.original_goal == "
               str(st_rt_only.original_goal))
 harness.check("retarget 场景不记 goal_restored",
               not any(e["kind"] == "goal_restored" for e in st_rt_only.events), str(st_rt_only.events))
+
+print("⑦d2 二次 COMPLETE（original_goal 已清空、events 仍有 prereq）→ 不许把 goal 清成 None")
+# 审查 I4：`state.original_goal` 这个**真值**守卫此前零覆盖——
+# 删掉它 72/72 仍全绿。非等价：COMPLETE 相位仍可 plan → verify → advance 再 COMPLETE 一次，
+# 那时 original_goal 已被第一次恢复清空、events 里 prereq 还在、origin 判据仍然通过，
+# 于是 `state.goal = state.original_goal` 会把 goal 写成 None——**目标直接消失**。
+st_twice = tutor.TutorState(
+    phase="COMPLETE",
+    goal="学会第一换元法",
+    original_goal=None,                       # 第一次恢复已经清空
+    node_id=n2,
+    events=[{"kind": "prereq", "at": "", "seq": 1, "node_id": n1},
+            {"kind": "goal_restored", "at": "", "seq": 0}],
+)
+_twice_before = len(st_twice.events)
+tutor.restore_goal(st_twice)
+harness.check("二次 COMPLETE 不清空 goal", st_twice.goal == "学会第一换元法", str(st_twice.goal))
+harness.check("二次 COMPLETE 不追加 goal_restored",
+              len(st_twice.events) == _twice_before, str(st_twice.events))
+harness.check("二次 COMPLETE 不动 node_id", st_twice.node_id == n2, str(st_twice.node_id))
 
 print("⑦e retarget 之后又补前置 → 以**最后一次**为准（prereq 在后 → 恢复）")
 st_rt_then_pr = tutor.TutorState(
@@ -311,22 +394,31 @@ harness.check("related 卡不当锚点（锚点仍是 n2）",
               (chat_svc._prereq_for(conn, session_math, tutor.TutorState(phase="INIT")) or {}).get("id") == n1,
               str(chat_svc._prereq_for(conn, session_math, tutor.TutorState(phase="INIT"))))
 
-print("⑨c created_at DESC：两张 primary 卡时取最新的那张 → 锚点换到 e1（无前置）→ None")
+print("⑨c created_at DESC：**先插入的那张**时间戳更新 → 仍选它（不是 id 最大那张）")
+# ⚠️ 假固定的教训（审查 I3）：原夹具里「先插入的卡」同时也是「时间戳最新的卡」，
+#    于是 `ORDER BY cn.created_at DESC` 与 `ORDER BY cn.id DESC` 选出同一行，
+#    **钉不住哪怕一条**（实测 id DESC 变异 72/72 全绿）。假固定比没固定更糟。
+# 现在故意让两者冲突：**id 更小**（先插入）的 cid_anchor 时间戳更新，
+# id 更大的 cid_e1 更旧 → created_at DESC 选 cid_anchor(n2，有缺口)，
+# id DESC 会选 cid_e1(e1，第一个兄弟，无前置) → 结果必须不同。
 cid_e1 = store.insert_card(conn, {
     "subject_id": mid, "card_type": "move", "title": "反常积分主卡",
     "trigger_text": "看到 ∫1/x^p", "action": "先看 p",
 })
 store.link_card_node(conn, cid_e1, e1, role="primary")
 conn.execute("UPDATE card_node SET created_at = '2099-01-02T00:00:00Z' WHERE card_id = ?", (cid_e1,))
+conn.execute("UPDATE card_node SET created_at = '2099-01-05T00:00:00Z' WHERE card_id = ?", (cid_anchor,))
 conn.commit()
-harness.check("最新 primary 卡在 e1 → 锚点换过去 → None",
-              chat_svc._prereq_for(conn, session_math, tutor.TutorState(phase="INIT")) is None,
+harness.check("⑨c 夹具前提：cid_anchor 的 id 更小、时间戳更新（否则这条又成假固定）",
+              cid_anchor < cid_e1, f"cid_anchor={cid_anchor} cid_e1={cid_e1}")
+harness.check("created_at 最新的是先插入那张 → 选 n2 → 有缺口（不是 id 最大那张的 None）",
+              (chat_svc._prereq_for(conn, session_math, tutor.TutorState(phase="INIT")) or {}).get("id") == n1,
               str(chat_svc._prereq_for(conn, session_math, tutor.TutorState(phase="INIT"))))
 
 print("⑩ 产品路径（前端走 /stream）：stream 入口也要接前置")
 import json as _json
 
-# ⑨c 的最后一张 primary 卡挂 e1（没有前置）→ 复位到 n2，让锚点回到「第一换元法」
+# ⑨c 里额外插了一张 primary 卡（挂 e1）→ 删掉，只留锚点卡（挂 n2，「第一换元法」）
 conn.execute("DELETE FROM card_node WHERE card_id = ?", (cid_e1,))
 conn.execute("DELETE FROM card WHERE id = ?", (cid_e1,))
 conn.execute("DELETE FROM card_node WHERE card_id = ?", (cid_related,))
