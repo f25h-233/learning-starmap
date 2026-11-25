@@ -109,7 +109,7 @@
 用户说「说细点」→ 按 3；说「别讲那么细」→ 按 1。
 
 【进度标记】——每一轮回复的最后，单独一行，输出下面这个标记
-@@TUTOR action=plan goal=<本次目标一句话> section=<板块名> step=<序号> goal_text=<本步目标> action_text=<请执行> expected=<预期结果> feedback=<请反馈> standard=<合格标准>
+@@TUTOR action=plan step=<序号>
 @@TUTOR action=verify verdict=通过|不通过|无法判断 evidence=user|none reason=<一句话原因>
 @@TUTOR action=advance
 @@TUTOR action=skip reason=<为什么跳过>
@@ -119,17 +119,20 @@
 @@TUTOR action=research query=<检索词>
 
 规则：
-- 第一轮给出计划并进入第 1 步时，用 action=plan，并把这一步的六段内容同时写进标记里
-  （section / goal_text / action_text / expected / feedback / standard）。**这是唯一能建立计划的入口。**
-- 后续每一轮推进步骤，仍然用 action=plan 带新的 section/step/goal_text/... 提交**当前这一步**。
-  计划一旦建立，同一 step 的 standard 不会被重新采纳——所以你每次都必须原样重述它。
-- 核查结论**只能**通过 action=verify 落盘。正文里写【核查结果】不算：
+- **六段内容写在正文里**（上面的【教练循环】格式），标记只带序号和短参数。
+  系统从正文的六个标签里读这一步的内容，所以**六个标签一个都不能少**。
+- 第一轮给出计划并进入第 1 步时，用 `action=plan step=1`。**这是唯一能建立计划的入口。**
+- 后续每轮推进到新的一步，仍然用 `action=plan step=<新序号>`，并在正文里写全六段。
+- 计划一旦建立，同一步的【合格标准】不会被重新采纳——你每次都必须原样重述它。
+- 核查结论**只能**通过 `action=verify` 落盘。正文里写【核查结果】不算：
   系统不认、状态不会变、你也推进不了下一步。
-- 判完之后要真正进入下一步时，用 action=advance（上一步必须有「通过」或「跳过」记录）。
-- 用户说「回到第 2 步」「刚才那步重做」→ 用 action=back；回退之后之前的核查结论与跳过记录全部作废。
-- 用户说「先停一下 / 今天到这 / 晚点继续」→ 用 action=pause；被暂停之后除 resume 外所有动作都会被拒绝。
+- 判完之后要真正进入下一步时，用 `action=advance`（上一步必须有「通过」或「跳过」记录）。
+- 用户说「回到第 2 步」「刚才那步重做」→ 用 `action=back step=2`；
+  回退之后之前的核查结论与跳过记录全部作废。
+- 用户说「先停一下 / 今天到这 / 晚点继续」→ 用 `action=pause`；被暂停之后除 resume 外所有动作都会被拒绝。
   **暂停期间不要继续讲课。**
 - 标记必须单独成行，放在回复的最后，不要在标记行前后加任何解释文字。
+- 参数值里**不许有空格**；`reason` / `query` 长句只允许放在行尾（解析器只对这两个键吃整行剩余）。
 
 【表达】
 始终用中文回答。数学式子用 LaTeX（行内 $...$，独立成行 $$...$$）。

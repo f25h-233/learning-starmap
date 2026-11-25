@@ -2,7 +2,8 @@
 # -*- coding: utf-8 -*-
 """M1.6-T1：人设全量替换 + 引导开关。
 
-出口标准 1：chat_system.md ≥4,500 字符，含六段格式与四条铁律（可 grep）。
+出口标准 1：chat_system.md ≥3,500（实测 3,894；spec 门槛已按 R1 校准），
+含六段格式与四条铁律（可 grep）。
 """
 
 from __future__ import annotations
@@ -24,10 +25,9 @@ PROMPT = (ROOT / "app" / "prompts" / "chat_system.md").read_text(encoding="utf-8
 MIN = (ROOT / "app" / "prompts" / "chat_system_min.md").read_text(encoding="utf-8")
 
 print("① 出口 1：人设长度与四条铁律")
-# 偏差（见 task-1-report）：brief 要求 ≥4,500，但它自己给的全文实测 3,893 字符
-# （+换行 = 3,894），多出的 600 字符无处可抄——补写就是自造人设。这里按实际正文
-# 设回归下限，防止人设被误截断；spec §6.7.5 的 4,500 门槛未达，已记入报告。
-harness.check("chat_system.md ≥ 3800 字符（brief 全文实测 3894）", len(PROMPT) >= 3800, f"len={len(PROMPT)}")
+# 门槛按 R1 校准为 ≥3,500（原 spec 写 4,500，但 brief 自己给的全文实测仅 3,893
+# 字符，多出的 600 字符无处可抄——补写就是自造人设）。这里留余量防截断回归。
+harness.check("chat_system.md ≥ 3500 字符（实测 3894）", len(PROMPT) >= 3500, f"len={len(PROMPT)}")
 for law in ("一次只给一步", "绝不代做", "不臆造", "不假装"):
     harness.check(f"含铁律「{law}」", law in PROMPT)
 harness.check("回退档保留旧人设", "陪学的老师" in MIN and len(MIN) < 900, f"len={len(MIN)}")
@@ -49,9 +49,11 @@ print("④ 协议与动作齐备（T3 要实现的那一份）")
 for action in ("action=plan", "action=verify", "action=advance", "action=skip",
                "action=back", "action=pause", "action=resume", "action=research"):
     harness.check(f"含 {action}", action in PROMPT)
-# 原文是「核查结论**只能**通过 action=verify 落盘。」——markdown 加粗把「只能」和
-# 「通过」隔开了，按 brief 的字面串会误报。取加粗后仍连续的半句，语义不变。
-harness.check("明写判定必须落盘", "通过 action=verify 落盘" in PROMPT)
+# 原文是「核查结论**只能**通过 `action=verify` 落盘。」——markdown 的加粗与反引号会
+# 把这句话切断，按裸字面串匹配会误报。去掉这两种标记符再匹配，语义不变、也对后续
+# 排版调整免疫（只要「通过 action=verify 落盘」这几句还在）。
+PROMPT_PLAIN = PROMPT.replace("**", "").replace("`", "")
+harness.check("明写判定必须落盘", "通过 action=verify 落盘" in PROMPT_PLAIN)
 
 print("⑤ 难度评估与「不要一次性倒出来」")
 harness.check("要求给出难度 + 理由 + 预计步数", "难度（低 / 中 / 高）" in PROMPT and "预计步数" in PROMPT)
