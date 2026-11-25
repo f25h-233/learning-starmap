@@ -182,6 +182,17 @@ state8, _ = tutor.apply_actions(
 )
 harness.check("连续两轮 → DEGRADED", state8.phase == "DEGRADED", state8.phase)
 harness.check("降级原因写明", state8.degraded_reason == "漏标记", str(state8.degraded_reason))
+# 计数器不能只有「该涨」那一侧——否则把条件改成恒 False 也测不出来。
+held, _ = tutor.apply_actions(
+    state4, [tutor.Action("verify", {"verdict": "通过"})],
+    text="【核查结果】通过", user_text="du=dx", has_images=False, seq=9,
+)
+harness.check("有标记 → 不额外计 missed_verifies", held.missed_verifies == 0, str(held.missed_verifies))
+quiet, _ = tutor.apply_actions(
+    state4, [], text="继续讲这一步", user_text="嗯", has_images=False, seq=9,
+)
+harness.check("正文没核查结果也没标记 → 不计（不在判定场景）",
+              quiet.missed_verifies == 0, str(quiet.missed_verifies))
 
 print("⑪ 增量折叠：读最后一条带 meta.tutor 的消息，不重放历史")
 math = store.get_subject(conn, "math")
