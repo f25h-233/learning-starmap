@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import re
 from dataclasses import dataclass, field, replace
 
@@ -173,6 +174,26 @@ class Step:
         )
 
 
+def _safe_int(value: object, default: int = 0) -> int:
+    """`int()` 的兜底版：坏值一律回默认，绝不抛。
+
+    ⚠️ **不要叫 `_as_int`**：T1 的配置校验已占用那个名字（签名是
+    `(raw, default, low, high)`），同名会把 `load_config` 整个打挂
+    （`TypeError: takes from 1 to 2 positional arguments but 4 were given`）。
+
+    `TutorState.load` 吃的是 `message.meta_json`（历史数据 + 模型时代的残留），
+    一个 `"current": "第三"` 就能让整轮教学 500。状态读取必须是「读坏不炸」。
+    """
+    if isinstance(value, bool):          # bool 是 int 的子类，但 True 当 1 没意义
+        return default
+    if isinstance(value, int):
+        return value
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return default
+
+
 @dataclass(frozen=True)
 class Action:
     name: str
@@ -250,26 +271,38 @@ class TutorState:
         if not raw:
             return cls()
         state = cls()
-        state.version = int(raw.get("version") or 1)
+        state.version = _safe_int(raw.get("version"), 1) or 1
         phase = str(raw.get("phase") or "INIT")
         state.phase = phase if phase in PHASES else "INIT"
         state.goal = raw.get("goal") or None
         state.original_goal = raw.get("original_goal") or None
         node_raw = raw.get("node_id")
-        state.node_id = int(node_raw) if isinstance(node_raw, int) or (
-            isinstance(node_raw, str) and node_raw.isdigit()
-        ) else None
+        if isinstance(node_raw, bool):
+            state.node_id = None
+        elif isinstance(node_raw, int):
+            state.node_id = node_raw
+        elif isinstance(node_raw, str) and node_raw.isdigit():
+            state.node_id = int(node_raw)
+        else:
+            state.node_id = None
         state.steps = [Step.load(s) for s in raw.get("steps") or [] if isinstance(s, dict)]
-        state.current = max(0, min(int(raw.get("current") or 0), max(0, len(state.steps) - 1)))
-        state.fails = {str(k): int(v) for k, v in (raw.get("fails") or {}).items()}
-        state.events = [dict(e) for e in raw.get("events") or [] if isinstance(e, dict)]
-        state.persisted = int(raw.get("persisted") or 0)
+        state.current = max(0, min(_safe_int(raw.get("current"), 0), max(0, len(state.steps) - 1)))
+        state.fails = {
+            str(k): _safe_int(v, 0)
+            for k, v in (raw.get("fails") or {}).items() if isinstance(v, (int, str))
+        } if isinstance(raw.get("fails"), dict) else {}
+        state.events = [dict(e) for e in raw.get("events") or [] if isinstance(e, dict)] \
+            if isinstance(raw.get("events"), list) else []
+        state.persisted = _safe_int(raw.get("persisted"), 0)
         state.pending_no_info_at = raw.get("pending_no_info_at") or None
-        state.missed_verifies = int(raw.get("missed_verifies") or 0)
+        state.missed_verifies = _safe_int(raw.get("missed_verifies"), 0)
         state.degraded_reason = raw.get("degraded_reason") or None
         state.paused_phase = raw.get("paused_phase") or None
-        state.research = {str(k): int(v) for k, v in (raw.get("research") or {}).items()}
-        state.watermark = int(raw.get("watermark") or 0)
+        state.research = {
+            str(k): _safe_int(v, 0)
+            for k, v in (raw.get("research") or {}).items() if isinstance(v, (int, str))
+        } if isinstance(raw.get("research"), dict) else {}
+        state.watermark = _safe_int(raw.get("watermark"), 0)
         return state
 
 
@@ -287,21 +320,37 @@ def _unquote(value: str) -> str:
     return text
 
 
+def _marker_body(line: str) -> str | None:
+    """`@@TUTOR` 之后必须是空格/等号/行尾——`@@TUTORX` 不是标记。
+
+    没有这道词界检查，正文里任何以 `@@TUTOR` 开头的词都会被当成协议行。
+    返回标记之后的正文；不是标记行返回 None。
+    """
+    body = (line or "").strip()
+    if not body.startswith(MARKER):
+        return None
+    rest = body[len(MARKER):]
+    if rest and not rest[0].isspace() and rest[0] != "=":
+        return None
+    return rest.strip()
+
+
 def _parse_marker_line(line: str) -> Action | None:
     """解析一行 `@@TUTOR action=... k=v ...`。
 
     只认三种值形态：单 token、双引号包起来的、以及位于行尾的 REST_KEYS。
     解析不出 action 就返回 None——**漏标记不是错误，是本步未核查**（GC26）。
     """
-    body = line.strip()
-    if not body.startswith(MARKER):
+    body = _marker_body(line)
+    if body is None:
         return None
-    body = body[len(MARKER):].strip()
 
+    rest_key = ""
     rest_value = ""
     for key in REST_KEYS:
         index = body.find(f"{key}=")
         if index >= 0:
+            rest_key = key
             rest_value = _unquote(body[index + len(key) + 1:])
             body = body[:index].rstrip()
             break  # 只认第一个 REST_KEYS 命中，且约定它必须最后
@@ -313,10 +362,9 @@ def _parse_marker_line(line: str) -> Action | None:
     name = (args.pop("action", "") or "").strip().lower()
     if not name:
         return None
-    # REST_KEYS 的值补回去（它们的原始位置可能被 _PLAIN_KV 吃掉一半）
-    for key in REST_KEYS:
-        if f"{key}=" in line and key not in args:
-            args[key] = rest_value
+    # 只补**命中的那一个** REST_KEYS：两个都补会把 reason 的一段原话也塞给 query。
+    if rest_key and rest_key not in args:
+        args[rest_key] = rest_value
     return Action(name=name, args=args)
 
 
@@ -330,19 +378,28 @@ def parse_actions(text: str) -> list[Action]:
     return out
 
 
+def _is_marker_line(line: str) -> bool:
+    """真标记行 = 能解析出 Action 的那一行。
+
+    **不是「以 @@TUTOR 开头」**：正文里的说明句（`@@TUTOR 是给用户看的说明`）
+    也以它开头，但它没有 action=，是内容，不能剥、也不能算标记。
+    """
+    return _parse_marker_line(line) is not None
+
+
 def split_markers(text: str) -> tuple[str, list[Action]]:
     """把标记行从正文里剥掉，返回 (给用户看的正文, 动作列表)。
 
     标记是给状态机的，不该让用户看见（GC26 的另一半：正文写不算、
-    标记行也不该污染阅读）。
+    标记行也不该污染阅读）。**只剥真标记**（能解析出 Action 的），
+    解析不出来的当正文留着。
     """
     kept: list[str] = []
     actions: list[Action] = []
     for line in (text or "").splitlines():
-        if line.strip().startswith(MARKER):
-            action = _parse_marker_line(line)
-            if action is not None:
-                actions.append(action)
+        action = _parse_marker_line(line)
+        if action is not None:
+            actions.append(action)
             continue
         kept.append(line)
     return "\n".join(kept).rstrip(), actions
@@ -358,10 +415,11 @@ def _parse_labeled(text: str) -> dict[str, str]:
     而六段 / 四段都属于正文。不剔的话末段会把标记行一起吃进去——
     【合格标准】一旦带着 `@@TUTOR action=plan ...` 被冻结（计划受理锁），
     后面每一轮都对不上，核查也就永远过不了。
+    同样只剔**真标记**：解析不出 Action 的说明句是内容，留在正文里。
     """
     body = "\n".join(
         line for line in (text or "").splitlines()
-        if not line.strip().startswith(MARKER)
+        if not _is_marker_line(line)
     )
     found: dict[str, str] = {}
     matches = list(_LABEL_RE.finditer(body))
@@ -406,23 +464,45 @@ def parse_verify_block(text: str) -> dict | None:
     }
 
 
-VERDICT_PASS = ("通过", "pass", "ok")
-VERDICT_FAIL = ("不通过", "未通过", "fail")
-VERDICT_NONE = ("无法判断", "无法判定", "unknown")
+# 归一化后的**完整**取值，不是子串。认不出来的一律「无法判断」——绝不默认通过。
+# 中文的否定式「通过」**只写一份**（_FAIL_PHRASES），由它派生 VERDICT_FAIL：
+# 两处各抄一遍的话，删掉其中一处会被另一处掩盖，测试就测不出「这一条真的在起作用」。
+_FAIL_PHRASES = ("不通过", "未通过", "没通过", "无法通过", "并非通过")
+VERDICT_PASS = frozenset({"通过", "pass", "ok", "✓"})
+VERDICT_FAIL = frozenset({*_FAIL_PHRASES, "fail", "failed", "✗"})
+VERDICT_UNCLEAR = frozenset({"无法判断", "无法判定", "不确定", "unknown", "unsure", "n/a"})
+# 句子里带这些词 → 不是干净的裁决词，直接进「无法判断」
+_VERDICT_NOISE = ("也许", "大概", "可能", "应该", "好像", "似乎")
+# 否定词：出现任意一个，这句就不可能是在说「通过」。
+# 只列三个最稳的——「非」不进列表（「非常好，通过了」是真通过，误伤它会把正常回合降级）。
+_VERDICT_NEGATORS = ("不", "没", "未")
 
 
 def norm_verdict(raw: str) -> str:
-    """归一化裁决词。认不出来的一律当「无法判断」——绝不默认通过。"""
-    text = (raw or "").strip()
-    for word in VERDICT_NONE:
-        if word in text:
-            return "无法判断"
-    for word in VERDICT_FAIL:
-        if word in text:
-            return "不通过"
-    for word in VERDICT_PASS:
-        if word in text:
-            return "通过"
+    """把模型给的裁决词归一成三种之一。
+
+    **精确匹配，不是子串匹配**——`"通过" in "没通过"` 会把「没通过」判成通过，
+    那是整台机器最不能犯的错（spec 反复写「绝不假装通过」）。
+    认不出来的一律「无法判断」：默认拒绝比默认通过安全一个量级。
+    """
+    text = (raw or "").strip().strip("。.．!！,， ").lower()
+    if not text:
+        return "无法判断"
+    if text in VERDICT_PASS:
+        return "通过"
+    if text in VERDICT_FAIL:
+        return "不通过"
+    if text in VERDICT_UNCLEAR:
+        return "无法判断"
+    # 「通过（但第三节不确定）」这类带补充说明的：只在**明确无否定词**时才算通过
+    if any(noise in text for noise in _VERDICT_NOISE):
+        return "无法判断"
+    # 否定分支必须先判：`"这一步无法通过"` 里没有 不/没/未（是「无法」），
+    # 先判通过就会把它判通过。
+    if any(word in text for word in _FAIL_PHRASES):
+        return "不通过"
+    if "通过" in text and not any(neg in text for neg in _VERDICT_NEGATORS):
+        return "通过"
     return "无法判断"
 
 
