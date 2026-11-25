@@ -664,11 +664,27 @@ def _handle_plan(state, action, *, text, seq, prereq, notes, **_kw) -> None:
             target = requested
 
     step = Step(**block)
-    # **板块变了就是新的一步**，即使序号没变。
+    # **板块变了、且旧步已经判过（或跳过过）**，才是新的一步。
+    #
     # 反例（R38-缺陷 2）：verify 不通过 → plan step=1 把【当前板块】换成 B →
     # 旧实现就地改写 steps[0]，于是 ①板块成了 B 而【合格标准】还锁着 A 的（自相矛盾的步）、
     # ②`A#1` 的核查历史成了孤儿、③同序号换板块还能沿用旧 seq 判重。
-    if target < len(state.steps) and state.steps[target].section != step.section:
+    #
+    # ⚠️ 但**只看字符串变了就 append 会步膨胀**（复审回归 2）：模型轻微改写板块名
+    #    （换元 → 换元法）或漏写【当前板块】（`parse_step_block` 默认「当前」）时，
+    #    每次 plan 都开新步 → 实测 2 步变 3 步，而且**标准不再锁**。
+    #    判据改成「**有没有核查历史**」而不是「字符串像不像」——
+    #    判过/跳过的步才谈得上「这是一个新阶段」；还没判过就只是改了个措辞。
+    judged = False
+    if target < len(state.steps):
+        # ⚠️ 查**要被改写的那一步**（`steps[target]`）的历史，不是 `state.step_key`
+        #    （那是 `state.current` 的）。模型显式给 `step=2` 而当前在第 1 步时，
+        #    两者是不同的步——用 step_key 会拿错步的历史来判断（复审给的片段用的是
+        #    `state.step_key`，只在 target == current 时等价）。
+        target_key = f"{state.steps[target].section}#{target + 1}"
+        judged = (verdict_for(state, target_key) is not None
+                  or skipped(state, target_key) is not None)
+    if target < len(state.steps) and state.steps[target].section != step.section and judged:
         target = len(state.steps)          # 追加为新的一步
     if target < len(state.steps):
         # 计划受理锁：同一步的【合格标准】只认第一次写进来的那一份。
@@ -866,21 +882,30 @@ def _handle_verify(state, action, *, text, user_text, has_images, seq, notes, **
     # 挡的是「一轮里模型先判不通过、再 plan 换板块、又判通过」这种一次吸入多条
     # 判定的形态（R38-缺陷 2 的实测场景）：换板块后新步没有旧结论，逐 step 的规则
     # 挡不住它，但「同一条 user 消息」这个更粗的粒度挡得住。
-    # ⚠️ 不能用「全局最后一条 verify 的 seq」代替逐 step 比较（那是 4b）：
-    #    回退后重判第 1 步时，全局最后一条是第 2 步的（seq 更大），会把它误拒——⑤b 钉住这个。
-    same_turn = [e for e in effective_events(state)
+    #
+    # ⚠️ **扫全部 `state.events`，不走 `effective_events`**（复审回归 3）：
+    #    这是一条**物理约束**（同一条 user 消息只有一份内容），与「回退作废旧结论」无关。
+    #    走 effective_events 的话，`verify 不通过 → back → verify 通过` 用同一个 seq
+    #    能落两份——回退把前一条切掉了，可它明明属于同一条用户消息。
+    #
+    # ⚠️ 也不能用「全局最后一条 verify 的 seq」代替 4b 的逐 step 比较：
+    #    回退后重判第 1 步时，全局最后一条是第 2 步的（seq 更大），会把它误拒——⑤b 钉住。
+    same_turn = [e for e in state.events
                  if e.get("kind") == "verify" and _safe_int(e.get("seq"), 0) == seq]
     if same_turn:
         notes.append("一条消息里只能落一次判定，这一轮的第二次不认。")
         return
 
-    # 硬前置 4b：同一步重复核查必须引用新证据。
+    # 硬前置 4b：同一步重复核查必须引用**更新的**证据（`seq` 更大）。
     # `prev` 走 `effective_events`：回退之后的旧结论已作废 → 返回 None → 允许重判
     # （回退本来就是为了「重新核」）。所以这条闸不能绕过 `back`，也不会被 `back` 卡死。
     # ⚠️ `_safe_int` 而不是裸 `int()`：`events` 来自 message.meta_json（历史数据），
     #    一个 `"seq": "第三"` 就会让每次核查 500（T3-R20 为同一原因加的兜底）。
+    # ⚠️ 是 `<` 而不是 `<=`：`seq == prev.seq`（同一 step、同一轮）已被 4a 100% 拦住，
+    #    等号分支**不可达**。实测把 `<=` 改成 `<` 全绿（rc=0 FAIL=0）——那是死守卫，
+    #    按本项目政策删掉，而不是留着当「纵深防御」（同一层检查的重复不是第二层）。
     prev = verdict_for(state, key)
-    if prev is not None and seq <= _safe_int(prev.get("seq"), 0):
+    if prev is not None and seq < _safe_int(prev.get("seq"), 0):
         notes.append("同一步重复核查必须基于这一轮新给的东西，不能凭记忆重判。")
         return
 
@@ -985,6 +1010,19 @@ _DONE_MARKERS_BY_LEN = tuple(sorted(_DONE_MARKERS, key=len, reverse=True))
 # 只有这些东西时，剥完什么都不剩 → 真的是「什么都没贴」
 _FILLER = frozenset("我你他的了啊啦呀吧呢哦嗯哈，。！？!?、~～ 　\t")
 
+# **无信息修饰词**：它们修饰程度/时间/语气，**不携带任何可核对的现象**。
+# 漏了这张表，`'都做完了'/'已经做完了'/'差不多做完了'` 都会被剥成
+# 「剩一个『都』」→ 判成「带内容」→ 闸门在**最常见的口语**上失效
+# （复审回归 1，实测 9 条 False）。
+# ⚠️ 只剥**句首/句尾的连续段**：`'我做完了第一步'` 里「第一步」在中间，剥不掉 → 仍算带内容。
+#    在句子中间随便删词会把「都做完了第一步」这类真正的带内容句误判成空。
+_NO_INFO_MODIFIERS = (
+    "差不多", "基本上", "基本", "大概", "大约", "算是", "应该是",
+    "都", "全", "已经", "刚", "刚才", "刚刚", "终于", "总算",
+    "应该", "可能", "好像", "似乎", "真的", "确实",
+)
+_NO_INFO_MODIFIERS_BY_LEN = tuple(sorted(_NO_INFO_MODIFIERS, key=len, reverse=True))
+
 # 表情不是正文内容：「做完了👍」是「什么都没贴」，不是「贴了东西」。
 # `_FILLER` 是 frozenset 逐字符判，放不进多字节 emoji，所以在归一化阶段先剔掉。
 _EMOJI_RE = re.compile(
@@ -1021,18 +1059,32 @@ def claims_done(text: str) -> bool:
     rest = norm
     hit = False
     changed = True
-    # 完成语素可能叠着（「做完了好了」这种虽然不常见，但剥一次不干净就会误判）
     while changed:
         changed = False
+        # ① 先试完成语素（按长度降序）
         for marker in _DONE_MARKERS_BY_LEN:
             if rest.endswith(marker):
                 rest = rest[: -len(marker)]
                 hit = True
                 changed = True
                 break
+        if changed:
+            continue
+        # ② 再试**句尾单个语气词**：`做完了呢` / `好了啊` 的尾字挡着 marker 匹配。
+        #    试 marker **之前**不能这么做（会把 `做完了` 的「了」先剥掉）。
+        if rest and rest[-1] in _FILLER:
+            rest = rest[:-1]
+            changed = True
+            continue
+        # ③ 最后试句尾修饰词（`都做完了` 剥完剩「都」）
+        for modifier in _NO_INFO_MODIFIERS_BY_LEN:
+            if rest.endswith(modifier):
+                rest = rest[: -len(modifier)]
+                changed = True
+                break
     if not hit:
         return False
-    # 再剥语气词 —— 剥完还剩东西，说明他其实给了内容
+    # 剥完还剩东西，说明他其实给了内容（「我」这类人称是语气，不算内容）
     return all(ch in _FILLER for ch in rest)
 
 
@@ -1333,6 +1385,7 @@ def user_escape(
     if not ok:
         raise EscapeError(notes[0] if notes else "这一步没法一键执行。")
     return new_state, note
+
 
 # ── 前置知识分支（spec M1.6-8；对标项目的「安装分支」改写而来） ───────
 

@@ -291,7 +291,7 @@ for text in ("做完了", "完成了", "好了", "搞定了", "我做出来了")
 # ── claims_done 纯函数：**按内容判，不按长度判**（controller 的 11 条逐字表） ──
 # 缺陷（R38）：旧实现是「后缀匹配 + ≤8 字」，长度切不开「声称完成」与「带内容」——
 #   「du=dx 写完了」7 字带内容（误判成 True）、「做好了」3 字没带（漏判成 False）。
-# 新判据：**剥掉完成语素与语气词之后，还剩不剩东西**。
+# 新判据：**剥掉完成语素、无信息修饰词与语气词之后，还剩不剩东西**。
 for text, want in [
     ("做好了", True), ("弄完了", True), ("完事了", True), ("搞定啦", True), ("做完了👍", True),
     ("du=dx 写完了", False), ("x=2 算出来了", False), ("我做完了第一步", False),
@@ -299,6 +299,38 @@ for text, want in [
 ]:
     harness.check(f"claims_done({text!r}) == {want}", tutor.claims_done(text) == want,
                   f"实际 {tutor.claims_done(text)}")
+
+print("③g 口语修饰词（复审回归 1：这些曾 True，被我改坏了）")
+# 根因：这些是**修饰词**（程度/时间），不携带任何可核对的现象——
+# 剥掉完成语素后剩一个「都」，被当成「带内容」。端到端后果最严重：
+# `user_text="都做完了"` + verify 通过 → 落「通过」，闸不响。而「都做完了」是最常见的口语。
+for text, want in [
+    # 回归项
+    ("都做完了", True), ("已经做完了", True), ("全做完了", True), ("刚做完了", True),
+    ("差不多做完了", True), ("基本做完了", True), ("终于做完了", True),
+    ("都写完了", True), ("已经完成了", True), ("做完了呢", True), ("好了啊", True),
+    # 原有项：不许被新修饰词表打坏
+    ("du=dx 写完了", False), ("x=2 算出来了", False), ("我做完了第一步", False),
+    ("我用洛必达法则写完了", False),
+    # 问句：问「做完了吗」不是**声称**做完了
+    ("做完了吗", False), ("做好了没", False), ("你做好了吗", False),
+]:
+    harness.check(f"claims_done({text!r}) == {want}", tutor.claims_done(text) == want,
+                  f"实际 {tutor.claims_done(text)}")
+# 修饰词只剥**句首/句尾的连续段**：「我做完了第一步」里「第一步」在中间，剥不掉。
+# 这条钉住「不许在句子中间剥」——否则任何含修饰词的带内容句都会被误判。
+harness.check("中间夹内容的句子仍算带内容（修饰词只剥首尾）",
+              tutor.claims_done("都做完了第一步") is False,
+              str(tutor.claims_done("都做完了第一步")))
+# 修饰词**叠用**是口语常态（「基本都」「差不多全」）：循环必须能剥多次。
+for text in ("基本都做完了", "差不多全弄好了", "都差不多做完了", "终于都完成了"):
+    harness.check(f"修饰词叠用「{text}」→ 算声称完成", tutor.claims_done(text) is True,
+                  str(tutor.claims_done(text)))
+# ⚠️ 表外的修饰词是**漏判**（判成「带内容」→ 拦下要求补证据），方向保守、不是假通过。
+#    这一条把它钉成可见事实，而不是等下一个任务当成「新 bug」去查（见报告 §11-8 C4）。
+harness.check("表外修饰词 → 漏判为「带内容」（保守方向，不是假通过）",
+              tutor.claims_done("其实做完了") is False,
+              str(tutor.claims_done("其实做完了")))
 
 # 再补两侧：常见说法要认（左），带一点点内容就不许认（右）。
 for text in ("做完了", "做完了。", "我做完了", "完成了", "搞定了", "弄好了",
@@ -432,6 +464,86 @@ _same, _nsame = tutor.apply_actions(_p, [tutor.Action("plan", {"step": "2"})],
 harness.check("同板块重报不追加（还是 2 步）", len(_same.steps) == 2, str(len(_same.steps)))
 harness.check("同板块重报 → 锁仍生效（标准还是 sB）", _same.steps[1].standard == "sB",
               _same.steps[1].standard)
+
+print("⑤e 步膨胀（复审回归 2：append 太激进）")
+# 缺陷：`append` 只看「板块字符串变了」。模型轻微改写（换元 → 换元法）或漏写
+# 【当前板块】（parse 默认「当前」）时，每次 plan 都 append → 2 步变 3 步，**标准不再锁**。
+# 修法乙（复审推荐）：**只在旧步已有核查历史时才判为新步**——
+# 判据是「有没有判过」而不是「字符串像不像」。
+_bl = tutor.TutorState(phase="WAIT_FEEDBACK",
+                       steps=[tutor.Step(section="换元", standard="s1")], current=0)
+_bl1, _ = tutor.apply_actions(_bl, [tutor.Action("plan", {"step": "1"})],
+                              text="【当前板块】换元\n【本步目标】g\n【请执行】a\n【合格标准】s1",
+                              user_text="继续", has_images=False, seq=1, cfg=cfg)
+_bl2, _nb2 = tutor.apply_actions(_bl1, [tutor.Action("plan", {"step": "1"})],
+                                 text="【当前板块】换元法\n【本步目标】g\n【请执行】a\n【合格标准】改过的",
+                                 user_text="继续", has_images=False, seq=2, cfg=cfg)
+harness.check("板块名轻微改写（换元→换元法）→ 步数不变", len(_bl2.steps) == 1,
+              str([s.section for s in _bl2.steps]))
+harness.check("板块名改写后标准仍锁（没变成「改过的」）", _bl2.steps[0].standard == "s1",
+              _bl2.steps[0].standard)
+harness.check("板块名改写后提示了锁定", any("锁定" in n for n in _nb2), str(_nb2))
+# 漏写【当前板块】→ parse 默认「当前」，同样不许膨胀
+_bl3, _ = tutor.apply_actions(_bl2, [tutor.Action("plan", {"step": "1"})],
+                              text="【本步目标】g\n【请执行】a\n【合格标准】又改了",
+                              user_text="继续", has_images=False, seq=3, cfg=cfg)
+harness.check("漏写板块（默认「当前」）→ 步数也不变", len(_bl3.steps) == 1,
+              str([s.section for s in _bl3.steps]))
+harness.check("漏写板块后标准仍锁", _bl3.steps[0].standard == "s1", _bl3.steps[0].standard)
+# 反方向：**判过之后**换板块**必须**开新步（否则复审 R38-缺陷 2 会回来）
+_bl4, _ = run(_bl3, "【核查结果】不通过\n【原因】错了", marker_verdict="不通过",
+              user_text="du=dx 写出来了", seq=4)
+# ⚠️ key 必须从状态里取，不能硬编码：上面那次「漏写板块」的 plan 已把 section
+#    就地改写成默认的「当前」（未判过的步 → 按修法在 place 改写），key 已不是 换元#1。
+#    硬编码会让这条断言在「该步确实判过」的情况下也红（第一版就栽在这里）。
+_bl_key = _bl4.step_key
+harness.check("判过一轮了（有核查历史）", tutor.verdict_for(_bl4, _bl_key) is not None,
+              f"key={_bl_key} / {tutor.verdict_for(_bl4, _bl_key)}")
+_bl5, _ = tutor.apply_actions(_bl4, [tutor.Action("plan", {"step": "1"})], text=STEP_B,
+                              user_text="继续", has_images=False, seq=5, cfg=cfg)
+harness.check("判过之后换板块 → 开新步（R38-缺陷 2 不复发）", len(_bl5.steps) == 2,
+              str([s.section for s in _bl5.steps]))
+harness.check("新步用的是新板块与新标准",
+              (_bl5.steps[1].section, _bl5.steps[1].standard) == ("B", "sB"),
+              str((_bl5.steps[1].section, _bl5.steps[1].standard)))
+harness.check("老步原样（标准还是 s1）", _bl5.steps[0].standard == "s1", _bl5.steps[0].standard)
+# 跳过也算「已有历史」——否则跳过的步会无限被改写
+_bls, _ = tutor.apply_actions(_bl1, [tutor.Action("skip", {"reason": "不会"})],
+                              text="跳过", user_text="跳过", has_images=False, seq=6, cfg=cfg)
+_bls2, _ = tutor.apply_actions(_bls, [tutor.Action("plan", {"step": "1"})], text=STEP_B,
+                               user_text="继续", has_images=False, seq=7, cfg=cfg)
+harness.check("跳过过的步换板块 → 也要开新步", len(_bls2.steps) == 2,
+              str([s.section for s in _bls2.steps]))
+
+print("⑤f 4a 是物理约束：不受回退影响（复审回归 3）")
+# 缺陷：4a 用 `effective_events` 推导，`back` 把前一条切掉了 →
+# verify 不通过 → back → verify 通过（同 seq）能落两份，违背它自己的不变式。
+# 「一条用户消息只落一次判定」是**物理约束**（同一轮用户消息不可能承载两份新证据），
+# 与回退无关 → 必须看**全部** events。
+_after_back = tutor.TutorState(
+    phase="WAIT_FEEDBACK", steps=[tutor.Step(section="A", standard="s1")], current=0,
+    events=[
+        {"kind": "verify", "seq": 7, "step": "A#1", "verdict": "不通过", "evidence": "user"},
+        {"kind": "back", "seq": 8, "to": 1},
+    ],
+)
+_ab, _nab = run(_after_back, PASS_BLOCK, user_text="du=dx 写出来了", seq=7)
+harness.check("回退之后同 seq 也不许再落（4a 是物理约束）", len(verifies(_ab)) == 1,
+              str([(e.get("seq"), e.get("verdict")) for e in verifies(_ab)]))
+harness.check("提示写明「只能落一次」", any("只能落一次判定" in x for x in _nab), str(_nab))
+# 反方向：回退之后**新 seq** 照常能判（4a 只挡同一条 user 消息，不挡重做）
+_ab2, _ = run(_after_back, PASS_BLOCK, user_text="du=dx 写出来了", seq=9)
+harness.check("回退之后新 seq 照常能判", len(verifies(_ab2)) == 2,
+              str([(e.get("seq"), e.get("verdict")) for e in verifies(_ab2)]))
+# 反方向：4b（同一步更旧的证据）在回退后仍必须放行——4a 不许把它连坐。
+# 这一条与上一条**不同**：seq=5 比回退前那条（seq=7）**更旧**。
+# 4a 按「相等」判（5 ≠ 7）不该挡；4b 走 effective_events 也不该挡。两边都放行才对。
+_ab3, _ = run(_after_back, PASS_BLOCK, user_text="du=dx 写出来了", seq=5)
+harness.check("回退后用更旧的 seq（5 < 7）也能重判（4a 按相等判，不按大小）",
+              len(verifies(_ab3)) == 2, str([(e.get("seq"), e.get("verdict")) for e in verifies(_ab3)]))
+harness.check("新结论挂在更旧的 seq 上",
+              (tutor.verdict_for(_ab3) or {}).get("seq") == 5,
+              str(tutor.verdict_for(_ab3)))
 harness.check("新步上没有旧结论（B#2 是干净的）", tutor.verdict_for(_p, "B#2") is None,
               str(tutor.verdict_for(_p, "B#2")))
 # ⚠️ 换板块之后 `verdict_for(B#2)` 是 None（新步没有旧结论），所以**逐 step 的前置 4
