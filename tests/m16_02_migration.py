@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import json
 import shutil
 import sys
 from pathlib import Path
@@ -52,7 +51,7 @@ print("③ card.source_quote_verified")
 ccols = {row["name"] for row in conn.execute("PRAGMA table_info(card)")}
 harness.check("source_quote_verified 有", "source_quote_verified" in ccols, str(sorted(ccols)))
 
-print("④ evidence 放开 kind，旧行原样迁移")
+print("④ evidence 放开 kind：三种 tutor_* 与 gate_attempt 都能写")
 math = store.get_subject(conn, "math")
 mid = int(math["id"])
 sid = store.create_session(conn, mid, title="迁移测试")
@@ -131,7 +130,7 @@ harness.check(
     str(store.latest_tutor_meta(conn, sid2)),
 )
 
-print("⑨ v8 老库升级：evidence 旧行逐字段原样带过去（brief 的要求，前面 ④ 段先 DELETE 了，钉不住）")
+print("⑨ v8 老库升级：evidence 旧行逐字段原样带过去")
 MIGRATIONS = Path(__file__).resolve().parent.parent / "app" / "migrations"
 legacy = harness.temp_dir() / "migrations_v8"
 legacy.mkdir(parents=True, exist_ok=True)
@@ -148,24 +147,59 @@ old_session = store.create_session(old, old_sid, title="v8 老会话")
 old_card = store.insert_card(
     old, {"subject_id": old_sid, "session_id": old_session, "card_type": "move", "title": "老卡"}
 )
-# 真实库里这一列只有 session_turn 行（抽卡来源）——这里把每种旧 kind 都放一条，顺带覆盖 CHECK 旧值
+# 外键必须有真值：problem_id / message_id 若全是 NULL，变异成 NULL 当然测不出来（真空守卫）。
+# problem 表 v8 就有，message 表结构 v8/v9 一致；两者都直接裸插。
+old_problem = db.insert(
+    old,
+    "problem",
+    {
+        "subject_id": old_sid,
+        "session_id": old_session,
+        "stem": "老题目",
+        "origin": "session",
+        "rating": 1200.0,
+        "created_at": db.utcnow(),
+        "updated_at": db.utcnow(),
+    },
+)
+old_message = db.insert(
+    old,
+    "message",
+    {
+        "session_id": old_session,
+        "seq": 1,
+        "role": "assistant",
+        "content": "老回答",
+        "created_at": db.utcnow(),
+    },
+)
+old.commit()
+harness.check("老库造出了 problem / message 外键", old_problem > 0 and old_message > 0, f"{old_problem}/{old_message}")
+
+# 真实库里 evidence 只有 session_turn 行（抽卡来源），message_id 92/92 非空。
+# 这里五种旧 kind 各一条，**id 显式给不连续的值**——依赖自增的话，
+# 「迁移时把 id 删掉」会让新表从 1 自增，恰好与 1..5 重合，变异就测不出来。
 old_rows = [
-    ("session_turn", old_card, 0.5, "partial", "抽卡来源", "ai"),
-    ("gate_attempt", None, 0.75, "binary", "闸门", "system"),
-    ("gate_open", None, None, "none", None, "user"),
-    ("quiz_answer", None, 1.0, "binary", "测验", "system"),
-    ("manual_mark", None, None, "disputed", "手工", "user"),
+    # id, kind, card_id, problem_id, message_id, grade, grade_kind, detail, source
+    (1001, "session_turn", old_card, old_problem, old_message, 0.5, "partial", "抽卡来源", "ai"),
+    (42, "gate_attempt", None, old_problem, old_message, 0.75, "binary", "闸门", "system"),
+    (99, "gate_open", None, None, old_message, None, "none", None, "user"),
+    (17, "quiz_answer", old_card, old_problem, None, 1.0, "binary", "测验", "system"),
+    (3, "manual_mark", None, None, None, None, "disputed", "手工", "user"),
 ]
 # ⚠️ 这里必须用 v8 形状的裸 SQL 造数据：新版 store.add_evidence 已经会写 node_id 列，
 # 拿它往 v8 老库里插会报 `table evidence has no column named node_id`。
-for kind, cid, grade, gkind, detail, src in old_rows:
+for row_id, kind, cid, pid, msgid, grade, gkind, detail, src in old_rows:
     db.insert(
         old,
         "evidence",
         {
+            "id": row_id,
             "kind": kind,
             "card_id": cid,
+            "problem_id": pid,
             "session_id": old_session,
+            "message_id": msgid,
             "grade": grade,
             "grade_kind": gkind,
             "detail": detail,
@@ -180,6 +214,21 @@ snapshot = db.rows(
     "FROM evidence ORDER BY id",
 )
 harness.check("老库写了 5 条旧 kind", len(snapshot) == 5, str(len(snapshot)))
+harness.check(
+    "老库 id 是不连续的显式值",
+    [row["id"] for row in snapshot] == sorted([1001, 42, 99, 17, 3]),
+    str([row["id"] for row in snapshot]),
+)
+harness.check(
+    "老库 problem_id 有真值",
+    sum(1 for row in snapshot if row["problem_id"] is not None) == 3,
+    str([row["problem_id"] for row in snapshot]),
+)
+harness.check(
+    "老库 message_id 有真值",
+    sum(1 for row in snapshot if row["message_id"] is not None) == 3,
+    str([row["message_id"] for row in snapshot]),
+)
 old.close()
 
 up = db.connect(legacy_settings.db_path)
@@ -193,6 +242,24 @@ migrated = db.rows(
     "FROM evidence ORDER BY id",
 )
 harness.check("旧行逐字段一字不差", migrated == snapshot, f"{migrated} != {snapshot}")
+# 三列单独再钉一遍：整行相等在「夹具全空」时是真空守卫（把 INSERT 里的列换成 NULL 照样相等）。
+harness.check(
+    "id 逐条相等（不是重新自增的 1..5）",
+    [row["id"] for row in migrated] == [3, 17, 42, 99, 1001],
+    str([row["id"] for row in migrated]),
+)
+harness.check(
+    "problem_id 逐条相等",
+    [row["problem_id"] for row in migrated] == [row["problem_id"] for row in snapshot]
+    and [row["problem_id"] for row in migrated] == [None, old_problem, old_problem, None, old_problem],
+    str([row["problem_id"] for row in migrated]),
+)
+harness.check(
+    "message_id 逐条相等",
+    [row["message_id"] for row in migrated] == [row["message_id"] for row in snapshot]
+    and [row["message_id"] for row in migrated] == [None, None, old_message, old_message, old_message],
+    str([row["message_id"] for row in migrated]),
+)
 harness.check("新列 node_id 全为 NULL", all(row["node_id"] is None for row in db.rows(up, "SELECT node_id FROM evidence")))
 try:
     store.add_evidence(up, "tutor_skip", session_id=old_session, node_id=None)
