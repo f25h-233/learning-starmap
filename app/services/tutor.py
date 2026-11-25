@@ -981,3 +981,89 @@ def persist(conn, state: TutorState, *, session_id: int, message_id: int | None 
         state.persisted = index   # 这一条真的写进去了，水位才越过它
         written += 1
     return written
+
+
+# ── 强制出口一键直达（spec §6.7.6：阈值到达时必须主动给出，跳过是合法出口） ──
+
+# 允许用户一键执行的出口。**其余动作一律拒绝**：
+# 判定（verify）与推进（advance/back）必须由模型落盘（GC26），
+# 用户点按钮也不能绕过——这是这台机器「不漂移」的根基。
+USER_ESCAPES = ("skip", "pause", "retarget")
+
+
+class EscapeError(ValueError):
+    """用户发起的出口不合法（动作不对 / 相位不对 / 缺参数）。"""
+
+
+def user_escape(
+    state: TutorState,
+    action: str,
+    *,
+    reason: str = "",
+    goal: str = "",
+    seq: int = 0,
+    cfg: TutorConfig | None = None,
+) -> tuple[TutorState, str]:
+    """用户点按钮那一刻的出口。返回 (新状态, 给人看的一行话)。
+
+    与模型走**同一套** `apply_actions` 与相位校验：不许为按钮另开一条规则路径，
+    否则「同一件事两套规则」就是下一次漂移的入口。
+
+    两处与 brief 字面代码不同（见 task-5-report.md §5）：
+      * brief 写「apply_actions 的 notes 非空就 raise」，但 T3 的
+        `_handle_skip` / `_handle_pause` **成功时也会**往 notes 里写一句给人看的话
+        （`_handle_skip` 末尾、`_handle_pause` 末尾）→ 按字面实现，每一次成功的
+        一键出口都会变成 400，测试 ② 必红。这里改成**看状态机有没有真的动**。
+      * brief 的设计要点说 retarget 也走 `apply_actions`，但状态机里没有 retarget
+        动作（没有 handler、也没有相位白名单），改目标本身也没有第二份规则可复用。
+        这里保留 brief 的直改目标分支；三个出口的相位校验仍由本函数统一做
+        （PAUSED / COMPLETE 对三者一致）。
+    """
+    cfg = cfg or TutorConfig()
+    state = copy.deepcopy(state)
+    name = (action or "").strip().lower()
+    if name not in USER_ESCAPES:
+        raise EscapeError(
+            f"只能一键跳过 / 暂停 / 换目标（{ '/'.join(USER_ESCAPES) }）；"
+            "判定与推进必须由老师落盘。"
+        )
+    if state.phase == "PAUSED":
+        if name != "pause":
+            # 暂停态没有「继续」按钮（USER_ESCAPES 只有三个，resume 不在其中），
+            # 所以提示必须指向用户真正能做的动作：说一句话。
+            raise EscapeError("现在是暂停状态：在下面说一句「继续」就接着走。")
+        raise EscapeError("已经在暂停中了，在下面说「继续」就接着走。")
+    if state.phase in ("COMPLETE",):
+        raise EscapeError("这一场已经完成了。")
+
+    if name == "skip":
+        # 跳过必须说出口（spec），所以 reason 不能空——空就替用户写一句实话
+        text = (reason or "").strip() or "我这一步先跳过，继续往下"
+        batch = [Action("skip", {"reason": text})]
+        note = "已跳过这一步。它会记在账上，后面相关的步骤会提醒可能受影响。"
+    elif name == "pause":
+        batch = [Action("pause", {})]
+        note = "已暂停，进度存下来了。说「继续」就接着走。"
+    else:
+        new_goal = (goal or "").strip()
+        if not new_goal:
+            raise EscapeError("换目标要先写清楚换成什么。")
+        if state.original_goal is None:
+            state.original_goal = state.goal
+        state.goal = new_goal[:200]
+        _append(state, "retarget", seq=seq, goal=state.goal)
+        note = f"目标已改成「{state.goal}」。原来的目标留着，回头可以换回来。"
+        return state, note
+
+    before = len(state.events)
+    new_state, notes = apply_actions(
+        state, batch, text="", user_text="", has_images=True, seq=seq, cfg=cfg,
+    )
+    # 成功与否只看状态机有没有真的动（notes 非空不代表失败：成功时也有一句话）。
+    moved = len(new_state.events) > before
+    ok = moved and (
+        new_state.phase == "PAUSED" if name == "pause" else new_state.phase == "NEXT_STEP"
+    )
+    if not ok:
+        raise EscapeError(notes[0] if notes else "这一步没法一键执行。")
+    return new_state, note

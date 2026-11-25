@@ -622,6 +622,57 @@ function bindComposer(sessionId) {
   setupMarker(sessionId);
 }
 
+// ── 强制出口一键直达（spec §6.7.6）────────────────────
+// 显示与否、到没到阈值，全部听服务端（GET /api/chat/{id}/tutor）：
+// 阈值规则只有一份，前端自己比大小就是下一次漂移的入口。
+async function refreshTutorEscape(sessionId2) {
+  const box = document.getElementById('tutor-escape');
+  if (!box) return;
+  let data;
+  try {
+    data = await (await fetch('/api/chat/' + sessionId2 + '/tutor')).json();
+  } catch (err) { box.hidden = true; return; }
+  // 暂停态也要露出这条条：用户得看得见「现在停着」，否则不知道自己卡在哪。
+  if (!data.enabled || (!data.show_escape && !data.paused)) { box.hidden = true; return; }
+  box.hidden = false;
+  box.dataset.atThreshold = data.at_threshold ? '1' : '0';
+  const head = document.getElementById('tutor-escape-head');
+  head.textContent = data.paused
+    ? '已暂停——在下面说一句「继续」就接着走'
+    : (data.at_threshold
+        ? '这一步已经试了几次了。换个出口？'
+        : '卡住了可以换个出口');
+}
+
+async function tutorEscape(sessionId2, action) {
+  const extra = {};
+  if (action === 'skip') {
+    extra.reason = window.prompt('跳过要留一句原因（可以留空）') || '';
+  } else if (action === 'retarget') {
+    const goal = window.prompt('换成什么目标？');
+    if (!goal) return;
+    extra.goal = goal;
+  }
+  const buttons = document.querySelectorAll('#tutor-escape button[data-escape]');
+  buttons.forEach((btn) => { btn.disabled = true; });
+  try {
+    await postJSON('/api/chat/' + sessionId2 + '/tutor/' + action, extra);
+    window.location.reload();
+  } catch (err) {
+    alert('操作失败：' + err.message);
+    buttons.forEach((btn) => { btn.disabled = false; });
+  }
+}
+
+function bindTutorEscape(sessionId2) {
+  const box = document.getElementById('tutor-escape');
+  if (!box) return;
+  for (const btn of box.querySelectorAll('button[data-escape]')) {
+    btn.addEventListener('click', () => tutorEscape(sessionId2, btn.dataset.escape));
+  }
+  refreshTutorEscape(sessionId2);
+}
+
 // ── 本场线索 ──────────────────────────────────────────
 function draftCard(card) {
   const wrap = document.createElement('div');

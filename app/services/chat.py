@@ -230,6 +230,50 @@ def _prereq_for(conn, session: dict, state: tutor.TutorState) -> dict | None:
     return None
 
 
+def user_escape(
+    conn,
+    settings: Settings,
+    session_id: int,
+    action: str,
+    *,
+    reason: str = "",
+    goal: str = "",
+) -> dict:
+    """用户点「跳过 / 暂停 / 换目标」。**不调模型**，服务端直接驱动状态机。
+
+    落库方式与 `send_turn` 一致：状态塞进一条 assistant 消息的 `meta.tutor`，
+    下一轮 `tutor.fold()` 读到它。`content` 是一句如实说明——它是系统写的，
+    不带模型署名，免得看起来像老师说的话。
+
+    ⚠️ 顺序与 `send_turn` 一样是三步，**不能合成一步**（T4 的 concern C1）：
+    先落消息（evidence 行要它的 id）→ `persist`（内部先写成功、再推进水位）
+    → 最后把**已推进**的状态写回 meta。brief 的示例把 `tutor` 直接塞进
+    `add_message(meta=...)`，等于「先 dump 再 persist」——meta 里存的是旧水位，
+    下一次任何出口/回合都会把握过的 skip 再写一遍（实测 2 行证据）。
+    """
+    session = store.get_session(conn, session_id)
+    if session is None:
+        raise ValueError(f"会话不存在：{session_id}")
+
+    cfg, _errors = tutor.load_config(conn)
+    if not cfg.enabled:
+        raise ValueError("引导模式没开。")
+    state = tutor.fold(conn, session_id)
+    seq = int(store.scalar(conn, "SELECT COALESCE(MAX(id), 0) FROM message", (), 0))
+    new_state, note = tutor.user_escape(
+        state, action, reason=reason, goal=goal, seq=seq + 1, cfg=cfg,
+    )
+    # 键名只能是 `tutor` / `notes`：`latest_tutor_meta` 是子串匹配（R14）。
+    message = store.add_message(
+        conn, session_id, "assistant", f"（{note}）",
+        meta={"notes": [note], "system_note": True},
+    )
+    tutor.persist(conn, new_state, session_id=session_id, message_id=int(message["id"]))
+    _write_meta(conn, int(message["id"]), {"tutor": new_state.dump(), "notes": [note]})
+    return {"ok": True, "note": note, "phase": new_state.phase,
+            "message_id": int(message["id"]), "goal": new_state.goal}
+
+
 def _image_parts(paths: list[str], settings: Settings) -> tuple[list[dict], list[dict]]:
     """一张图两套 parts：给模型看的是 data URL，存进消息里的是 /media/xxx 路径。"""
     root = settings.images_dir.resolve()

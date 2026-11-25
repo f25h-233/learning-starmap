@@ -256,6 +256,17 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
 .composer .hint { display: block; margin-top: 4px; }
 .composer .hint:empty { display: none; }
 
+/* 强制出口条（spec §6.7.6）：默认隐藏，服务端说该显示才显示。
+   [hidden] 必须自己写一条 display:none——本项目的作者样式 display:flex
+   会盖掉浏览器默认的 [hidden] 规则，元素就永远藏不住。 */
+.tutor-escape {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 8px 14px; border-top: 1px dashed var(--line); background: var(--gold-soft, #fffbe8);
+}
+.tutor-escape[hidden] { display: none; }
+.tutor-escape-head { flex: 1 1 100%; font-size: 12px; color: var(--muted); }
+.tutor-escape[data-at-threshold="1"] { background: #fff4e5; border-top-style: solid; }
+
 .rightbar { padding: 14px; overflow-y: auto; }
 .rightbar h3, .panel h3 { font-size: 13px; text-transform: none; letter-spacing: .04em; color: var(--muted); margin: 18px 0 8px; }
 .rightbar h3:first-child { margin-top: 0; }

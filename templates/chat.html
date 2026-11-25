@@ -136,6 +136,13 @@
       </div>
       <span class="hint" id="hint"></span>
     </form>
+
+    <div class="tutor-escape" id="tutor-escape" hidden>
+      <span class="tutor-escape-head" id="tutor-escape-head"></span>
+      <button type="button" class="btn btn-small" data-escape="skip">跳过这一步</button>
+      <button type="button" class="btn btn-small" data-escape="pause">暂停</button>
+      <button type="button" class="btn btn-small ghost" data-escape="retarget">换个目标</button>
+    </div>
   </section>
 
   <aside class="rightbar">
@@ -229,6 +236,7 @@
   window.STARMAP_NEW_COUNT = {{ just_accepted | length }};
   window.STARMAP_FOCUS_MSG = {{ focus_message_id | tojson }};
   bindComposer({{ session.id }});
+  bindTutorEscape({{ session.id }});
   setupSessionDrawer();
 </script>
 {% endblock %}

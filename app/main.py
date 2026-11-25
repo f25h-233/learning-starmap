@@ -164,6 +164,13 @@ class TutorIn(BaseModel):
     enabled: bool
 
 
+class EscapeIn(BaseModel):
+    """一键出口的请求体。**必须在模块级**：理由同上（PEP 563）。"""
+
+    reason: str = ""
+    goal: str = ""
+
+
 class ModeIn(BaseModel):
     mode: str
 
@@ -827,6 +834,43 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
     @app.post("/api/config/tutor")
     def api_set_tutor(payload: TutorIn, conn=Depends(get_conn)):
         return {"enabled": tutor_svc.set_enabled(conn, payload.enabled)}
+
+    # ── 强制出口一键直达（spec §6.7.6）：**不经过模型**，直接驱动状态机 ──
+    @app.post("/api/chat/{session_id}/tutor/{action}")
+    def api_tutor_escape(session_id: int, action: str, payload: EscapeIn, conn=Depends(get_conn)):
+        try:
+            return chat_svc.user_escape(
+                conn, settings, session_id, action,
+                reason=payload.reason, goal=payload.goal,
+            )
+        except tutor_svc.EscapeError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except ValueError as exc:
+            # 会话不存在 / 引导没开：不是「请求写错了」，是「这条链不存在」。
+            raise HTTPException(404, str(exc)) from exc
+
+    @app.get("/api/chat/{session_id}/tutor")
+    def api_tutor_state(session_id: int, conn=Depends(get_conn)):
+        """这一场当前的出口该不该显示。**服务端说了算**，前端不自己算阈值。"""
+        cfg, errors = tutor_svc.load_config(conn)
+        if not cfg.enabled:
+            return {"enabled": False, "phase": None, "show_escape": False,
+                    "fails": 0, "threshold": cfg.failure_threshold, "invalid_keys": errors}
+        state = tutor_svc.fold(conn, session_id)
+        fails = state.fail_count()
+        return {
+            "enabled": True,
+            "phase": state.phase,
+            "goal": state.goal,
+            "step": state.current + 1,
+            "total": state.total,
+            "fails": fails,
+            "threshold": cfg.failure_threshold,
+            "show_escape": state.phase in ("WAIT_FEEDBACK", "DEGRADED"),
+            "at_threshold": fails >= cfg.failure_threshold,
+            "paused": state.phase == "PAUSED",
+            "invalid_keys": errors,
+        }
 
     @app.get("/api/config/card_tier")
     def api_get_tier(conn=Depends(get_conn)):
