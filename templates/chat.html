@@ -182,6 +182,10 @@
         <p class="muted small">还没有收据。点「收个尾」把本场压成 3–5 条线索。</p>
       {% endif %}
     </div>
+    <p class="muted small">
+      <button class="linklike" onclick="buildReceipt({{ session.id }})">生成记录</button>
+      <span class="small">五段学习记录：目标与结果 / 学习路径 / 关键概念 / 踩过的坑 / 证据</span>
+    </p>
 
     {% if just_accepted %}
     <h3 class="drafts-head">

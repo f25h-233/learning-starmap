@@ -27,6 +27,7 @@ from .services import indexer as indexer_svc
 from .services import observe as observe_svc
 from .services import chat as chat_svc
 from .services import materials as materials_svc
+from .services import receipt as receipt_svc
 from .services import search as search_svc
 from .services import tree as tree_svc
 from .services import themes as themes_svc
@@ -717,6 +718,61 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
     @app.get("/api/sessions/{session_id}/digest")
     def api_get_digest(session_id: int, conn=Depends(get_conn)):
         return {"ok": True, "digest": digest_svc.get(conn, session_id)}
+
+    # ── 本场学习记录（M1.6-10）：预览 → 确认 → 保存两道门 ──────────
+    # 与上面 digest 的三条**并存**：digest 是「本场收据」的 3–5 条线索，
+    # receipt 是五段学习记录。两条路互不调用、互不改写对方的状态。
+
+    @app.post("/api/sessions/{session_id}/receipt")
+    def api_build_receipt(session_id: int, conn=Depends(get_conn)):
+        try:
+            return receipt_svc.build(conn, settings, session_id)
+        except receipt_svc.ReceiptTooLarge as exc:
+            # 超上限是**错误**，不是「少给几张」：413 让前端能明确说「去归档几张卡」。
+            raise HTTPException(413, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(502, f"收据生成失败：{exc}") from exc
+
+    @app.post("/api/sessions/{session_id}/receipt/confirm")
+    def api_confirm_receipt(session_id: int, conn=Depends(get_conn)):
+        try:
+            return receipt_svc.confirm(conn, session_id)
+        except ValueError as exc:
+            # 「还没有预览」/「已经保存过」都是用户可纠正的前置条件，不是 404。
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/api/sessions/{session_id}/receipt")
+    def api_get_receipt(session_id: int, conn=Depends(get_conn)):
+        row = receipt_svc.get(conn, session_id)
+        if row is None:
+            raise HTTPException(404, "还没有学习记录")
+        return row
+
+    @app.get("/session/{session_id}/receipt", response_class=HTMLResponse)
+    def page_receipt(request: Request, session_id: int, conn=Depends(get_conn)):
+        session = store.get_session(conn, session_id)
+        if session is None:
+            raise HTTPException(404, "会话不存在")
+        # 偏差（brief 写 `current_subject(conn, None if session is None else None)`）：
+        # 那个三元是恒等式，且会话属于 python 学科时会显示 math 的导航/「回到聊天」链接。
+        # 按相邻的 digest 页同一写法取会话自己的学科。
+        subject_id = session.get("subject_id")
+        subj = store.get_subject(conn, int(subject_id)) if subject_id else current_subject(conn, None)
+        receipt = receipt_svc.get(conn, session_id)
+        return TEMPLATES.TemplateResponse(
+            request,
+            "receipt.html",
+            page_ctx(
+                request,
+                conn,
+                "chat",           # 导航高亮：receipt 没有自己的标签页，跟 digest 页一致归到聊天
+                subj,
+                session=session,
+                receipt=receipt,
+            ),
+        )
 
     @app.post("/api/cards/{card_id}/confirm")
     def api_confirm_card(card_id: int, conn=Depends(get_conn)):

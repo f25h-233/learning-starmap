@@ -856,6 +856,16 @@ async function buildDigest(sessionId) {
   }
 }
 
+async function buildReceipt(sessionId2) {
+  setHint('正在整理这一场的记录（预览，不会自动保存）…');
+  try {
+    await postJSON('/api/sessions/' + sessionId2 + '/receipt', {});
+    location.href = '/session/' + sessionId2 + '/receipt';
+  } catch (err) {
+    setHint('记录生成失败：' + err.message, true);
+  }
+}
+
 async function setCardMode(mode) {
   try {
     await postJSON('/api/config/card_mode', { mode });

@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% block title %}学习记录 · {{ session.title or '会话' }}{% endblock %}
+
+{% block body %}
+<section class="panel">
+  <div class="panel-head">
+    <h2>学习记录</h2>
+    <a class="btn btn-small ghost" href="/chat?subject={{ subject.slug }}&session_id={{ session.id }}">回到聊天</a>
+  </div>
+
+  {% if not receipt %}
+    <p class="muted">还没有学习记录。回聊天页点「生成记录」先看预览。</p>
+  {% else %}
+    {# 这几行 `or {}` 不是装饰：历史/异常 payload 缺 meta 或 explain 时，
+       `receipt.meta.redactions` 会在 Undefined 上取属性 → UndefinedError → 整页 500。
+       页面是给人看事实的，不能因为解释区缺一块就白屏。 #}
+    {% set meta = receipt.meta or {} %}
+    {% set ex = receipt.explain or {} %}
+    <p class="muted small">
+      状态：<b>{{ '已保存' if receipt.status == 'saved' else '预览（未保存）' }}</b>
+      {% if receipt.saved_at %}· 保存于 {{ receipt.saved_at[:16] | replace('T', ' ') }}{% endif %}
+      · 脱敏 {{ meta.redactions }} 处
+    </p>
+
+    {% set f = receipt.facts or {} %}
+    <article class="receipt-section">
+      <h3>一、目标与结果</h3>
+      <p>{{ f.goal }}{% if f.original_goal %}（原目标：{{ f.original_goal }}）{% endif %}</p>
+      <p class="muted">走到第 {{ f.steps_at }}/{{ f.steps_total }} 步 ·
+        通过 {{ f.passed | length }} · 未通过 {{ f.failed | length }} ·
+        无法判断 {{ f.undecided | length }} · 跳过 {{ f.skipped | length }}</p>
+    </article>
+
+    <article class="receipt-section">
+      <h3>二、学习路径</h3>
+      {% if f.nodes %}
+      <ul class="plain-list">
+        {% for n in f.nodes %}<li><a href="/node/{{ n.id }}">{{ n.title }}</a></li>{% endfor %}
+      </ul>
+      {% else %}<p class="muted">这一场没有碰到任何知识点。</p>{% endif %}
+    </article>
+
+    <article class="receipt-section">
+      <h3>三、关键概念</h3>
+      {% if f.cards %}
+      <ul class="plain-list">
+        {% for c in f.cards %}<li><a href="/card/{{ c.id }}">{{ c.title }}</a></li>{% endfor %}
+      </ul>
+      {% else %}<p class="muted">这一场没有长出卡。</p>{% endif %}
+    </article>
+
+    <article class="receipt-section">
+      <h3>四、踩过的坑</h3>
+      {% if f.failures %}
+      <ul class="plain-list">
+        {% for x in f.failures %}<li>{{ x.text }}</li>{% endfor %}
+      </ul>
+      {% else %}<p class="muted">没有判过「不通过」的步骤。</p>{% endif %}
+    </article>
+
+    <article class="receipt-section">
+      <h3>五、证据</h3>
+      {% if f.evidence %}
+      <ul class="plain-list">
+        {% for kind, n in f.evidence.items() %}<li>{{ kind }} × {{ n }}</li>{% endfor %}
+      </ul>
+      {% else %}<p class="muted">没有证据记录。</p>{% endif %}
+    </article>
+
+    <article class="receipt-section explain">
+      <h3>复盘（模型写）</h3>
+      <p>{{ ex.review or '（空）' }}</p>
+      {% if ex.next %}
+      <h4>下一步建议</h4>
+      <ul class="plain-list">
+        {% for item in ex.next %}<li>{{ item.text }}</li>{% endfor %}
+      </ul>
+      {% endif %}
+    </article>
+
+    {% if receipt.status == 'preview' %}
+    <div class="receipt-gate">
+      <button class="btn primary" onclick="confirmReceipt({{ session.id }})">确认保存</button>
+      <span class="muted small">确认之前不会写进「已保存」。事实区由程序统计，模型改不了。</span>
+    </div>
+    {% endif %}
+  {% endif %}
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  async function confirmReceipt(id) {
+    try {
+      await postJSON('/api/sessions/' + id + '/receipt/confirm', {});
+      location.reload();
+    } catch (err) { alert('保存失败：' + err.message); }
+  }
+</script>
+{% endblock %}

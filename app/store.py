@@ -865,6 +865,13 @@ def save_receipt(
 
     两道门靠 status 表达：`preview` 是模型/代码生成但用户还没确认的版本，
     `saved` 是用户点过「确认保存」的版本。只有 saved 会出现在「已保存」列表里。
+
+    **R5（T2 实测发现的真缺陷）：`saved_at` 只在 `status='saved'` 时写、永不清。**
+    旧实现是 `saved_at = now if status == "saved" else None`，于是用户确认保存之后
+    再点「生成预览」会把 `saved_at` 抹成 NULL，收据从「已保存」列表里消失——
+    他没撤回、没归档，只是又看了一眼预览。收据的「保存过」是一次历史事实，
+    不该被后来的预览改写。实现用 `COALESCE(?, saved_at)`：preview 传 NULL 保留旧值，
+    saved 传 now 覆盖（重新确认时刷新保存时间）。
     """
     now = utcnow()
     saved_at = now if status == "saved" else None
@@ -873,8 +880,9 @@ def save_receipt(
     if existing:
         with conn:
             conn.execute(
-                "UPDATE session_receipt SET status = ?, payload_json = ?, model = ?, saved_at = ? WHERE id = ?",
-                (status, payload_json, model, saved_at or None, int(existing["id"])),
+                "UPDATE session_receipt SET status = ?, payload_json = ?, model = ?, "
+                "saved_at = COALESCE(?, saved_at) WHERE id = ?",
+                (status, payload_json, model, saved_at, int(existing["id"])),
             )
         return int(existing["id"])
     with conn:
