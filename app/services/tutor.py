@@ -765,3 +765,222 @@ _HANDLERS = {
     "pause": _handle_pause,
     "resume": _handle_resume,
 }
+
+
+# ── 零信息反馈判据（spec M1.6-6；纯 Python，零模型调用） ──────────────
+
+NO_INFO_EXACT = frozenset({
+    "不行", "不行啊", "还是不行", "仍然不行", "还是不行啊",
+    "不对", "还是不对", "不好", "还是不好",
+    "没好", "还是没好", "没反应", "没变化", "没变", "没用", "没有",
+    "没成功", "不成功", "失败", "还是失败", "不行不行",
+    "不会", "不会做", "看不懂", "不知道", "不清楚",
+    "找不到", "没找到", "还是不会", "不会写", "做不出来", "推不出来",
+})
+NO_INFO_PREFIX = (
+    "不行", "不对", "不好", "还是不行", "还是不对", "还是没好",
+    "没反应", "没成功", "不会",
+)
+NO_INFO_PUNCT = "。，、！？!?,.;；:：…~～ \t\r\n　\"'“”‘’()（）[]【】"
+
+
+def normalize_reply(text: str) -> str:
+    """去空白 + 常见标点。不改大小写——中文没有大小写。"""
+    return (text or "").strip().strip(NO_INFO_PUNCT).replace(" ", "").replace("\t", "")
+
+
+def is_no_info(text: str) -> bool:
+    """「这句话里有没有可核对的信息」。
+
+    坑一：长回复一律不算——长回复里通常有现象可核对。
+    坑三的载体（一轮只计一次）不在这里，在 `note_user_turn`。
+    坑二（带附件不算）也不在这里：它需要知道这一轮有没有图，只有调用方知道。
+    """
+    norm = normalize_reply(text)
+    if norm == "":
+        return True
+    if len(norm) > 12:
+        return False
+    if norm in NO_INFO_EXACT:
+        return True
+    return any(norm.startswith(prefix) and len(norm) <= 8 for prefix in NO_INFO_PREFIX)
+
+
+def note_user_turn(state: TutorState, text: str, *, has_images: bool = False) -> TutorState:
+    """用户说话那一刻的状态变更（在任何动作执行之前）。
+
+    只做两件事：认领上一轮的「待认领零信息」（一轮只计一次），
+    再判这一轮是不是零信息——是就计一次失败并留下待认领标记。
+
+    坑二：**带附件不算零信息**。他按【请反馈】只回一张图，不是「没有信息」。
+    """
+    state = copy.deepcopy(state)
+    if state.phase not in ("WAIT_FEEDBACK", "DEGRADED"):
+        return state
+    if has_images:
+        return state
+    key = state.step_key
+    # 上一轮的零信息已经被这一轮「认领」——它已经计过一次，不再叠加
+    state.pending_no_info_at = None
+    if is_no_info(text):
+        state.fails[key] = state.fail_count(key) + 1
+        state.pending_no_info_at = key
+        _append(state, "no_info", step=key)
+    return state
+
+
+# ── 状态块（GC27：拼进 user 消息，绝不进 system） ─────────────────────
+
+# 裁剪顺序：越小越先被裁（spec §6.7 M1.6-4 的固定优先级）
+TRIM_ORDER = ("research", "back", "skip", "evidence", "prereq")
+# 这些行永不裁
+NEVER_TRIM = ("state", "step", "action", "standard", "verdict", "force", "warn")
+
+
+def _state_lines(state: TutorState, cfg: TutorConfig) -> list[tuple[str, str]]:
+    """(优先级标签, 文本)。标签用于裁剪排序；NEVER_TRIM 里的不会被裁。"""
+    lines: list[tuple[str, str]] = []
+    total = state.total or 1
+    step = state.step
+
+    head = f"【当前板块】{step.section if step and step.section else '当前'}（第 {state.current + 1}/{total} 步）"
+    fails = state.fail_count()
+    if fails:
+        head += f" · 本步失败 {fails} 次"
+    lines.append(("state", head))
+
+    if state.original_goal:
+        lines.append(("prereq", f"【原目标】{state.original_goal}（补完前置自动恢复）"))
+    if step:
+        if step.goal:
+            lines.append(("step", f"【本步目标】{step.goal}"))
+        if step.action:
+            lines.append(("action", f"【请执行】\n{step.action}"))
+        if step.standard:
+            lines.append(("standard", f"【合格标准】{step.standard}"))
+
+    verdict = verdict_for(state)
+    if verdict:
+        lines.append(("verdict", f"【核查结论】{verdict.get('verdict')}（第 {state.current + 1} 步已落盘）"))
+    elif state.phase in ("WAIT_FEEDBACK", "DEGRADED"):
+        lines.append(("verdict", "【核查结论】还没有落盘结论——判定必须用 @@TUTOR action=verify，正文里写不算"))
+
+    if state.phase == "DEGRADED":
+        reason = state.degraded_reason or "无法判断"
+        lines.append(("warn", f"【降级】{reason}：只能讲解或提问，不要硬判通过"))
+    if state.phase == "PAUSED":
+        lines.append(("warn", "【已暂停】除 resume 外不接受任何动作，不要继续讲课"))
+    if fails >= cfg.failure_threshold:
+        lines.append((
+            "force",
+            f"【强制出口】本步已在失败阈值上（{fails}/{cfg.failure_threshold}）。"
+            "必须给一个明确出口，三选一：跳过这一步继续 / 暂停并保存进度 / 换个目标。"
+            "不许无限期重复追问同一件事。",
+        ))
+    if state.pending_no_info_at:
+        lines.append(("evidence", "【上一轮】用户只回了不含信息的话，已计一次失败"))
+    backs = [e for e in state.events if e.get("kind") == "back"]
+    if backs:
+        lines.append(("back", f"【回退记录】已回退 {len(backs)} 次，回退前的结论作废"))
+    skips = [e for e in state.events if e.get("kind") == "skip"]
+    if skips:
+        names = "；".join(f"第 {e.get('step')} 步（{e.get('reason')}）" for e in skips[:3])
+        lines.append(("skip", f"【跳过提醒】{names}——相关步骤里要提醒可能受影响"))
+    used = state.research.get(state.step_key, 0)
+    if used:
+        lines.append(("research", f"【检索缓存】本步已检索 {used}/{cfg.research_per_step} 次"))
+    return lines
+
+
+def render_state(state: TutorState, cfg: TutorConfig | None = None) -> str:
+    """渲染每轮注入的状态块。
+
+    **不进 system**（GC27）：它每轮都变，进 system 就每轮破缓存（GC5，价差 50 倍）。
+    预算 300–600 字符；超了按 TRIM_ORDER 从尾部整行删，关键行永不裁。
+    如果关键行本身就超预算 → 宁可超，也不丢当前步骤（对标项目的刻意优先级）。
+    """
+    cfg = cfg or TutorConfig()
+    lines = _state_lines(state, cfg)
+    budget = max(300, int(cfg.state_budget))
+
+    def render(items: list[tuple[str, str]]) -> str:
+        return "\n".join(text for _, text in items)
+
+    if len(render(lines)) <= budget:
+        return render(lines)
+
+    for tag in TRIM_ORDER:
+        # ⚠️ 每一轮外层开始前先看总量：内层可能已经删够了。
+        #    brief 的循环少了这一句 → 删完 research 之后仍会继续把 skip / evidence
+        #    也删掉（实测 602 字符、只删 research 就到 584，结果那两行也被裁）。
+        #    「只裁到够用」是这里的全部意义。
+        if len(render(lines)) <= budget:
+            break
+        for index in range(len(lines) - 1, -1, -1):
+            if lines[index][0] != tag:
+                continue
+            candidate = lines[:index] + lines[index + 1:]
+            if len(render(candidate)) <= budget:
+                lines = candidate
+                break
+            lines = candidate  # 删掉再看下一条同类
+    return render(lines)
+
+
+# ── 落库：evidence 由服务端写，不靠模型上报 ───────────────────────────
+
+_EVIDENCE_KIND = {"verify": "tutor_verify", "skip": "tutor_skip", "attempt": "tutor_attempt"}
+
+
+def persist(
+    conn,
+    state: TutorState,
+    *,
+    session_id: int,
+    message_id: int | None = None,
+    since: int | None = None,
+) -> int:
+    """把 `events[since or persisted:]` 里该进 evidence 的写成行，返回写了几条。
+
+    只认 agent 侧的事件（verify / skip / attempt）；plan/advance/back/pause 是编排
+    动作，不是证据。**幂等**：靠 state.persisted 水位，同一条事件写不进第二次。
+
+    `since` 是装配层的必要条件，不是可选优化：`message.meta_json` 里的 `tutor`
+    是**本函数跑之前** dump 出来的（evidence 行要 assistant 的 message_id，
+    而那条消息得先落库）。如果 meta 里存的是旧水位，下一轮 `fold` 读回来
+    会把同一条 verify 再写一遍——实测连说三轮就是 2 行证据。
+    所以调用方先把 `state.persisted` 推到 len(events) 再 dump，然后把旧值
+    作为 `since` 传进来。不传时退化成 `state.persisted`（测试与直接调用都走这条）。
+    """
+    written = 0
+    start = state.persisted if since is None else max(0, int(since))
+    for event in state.events[start:]:
+        kind = _EVIDENCE_KIND.get(str(event.get("kind") or ""))
+        if kind is None:
+            continue
+        verdict = norm_verdict(event.get("verdict", "")) if event.get("kind") == "verify" else ""
+        if event.get("kind") == "verify":
+            grade = 1.0 if verdict == "通过" else (0.0 if verdict == "不通过" else None)
+            grade_kind = "binary" if grade is not None else "none"
+        else:
+            grade = 0.0
+            grade_kind = "binary"
+        store.add_evidence(
+            conn,
+            kind,
+            session_id=session_id,
+            message_id=message_id,
+            # 核查必须落到知识点上：M2/前置分支按 node_id 查「这个节点判过没有」。
+            # 少了它，「判过没有」只能按学科统计——一次通过就把全科缺口永久抹掉。
+            node_id=state.node_id,
+            grade=grade,
+            grade_kind=grade_kind,
+            detail=json.dumps(
+                {k: v for k, v in event.items() if k not in ("at",)},
+                ensure_ascii=False,
+            )[:500],
+            source="ai",
+        )
+        written += 1
+    state.persisted = len(state.events)
+    return written

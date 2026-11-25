@@ -30,6 +30,7 @@ from .services import materials as materials_svc
 from .services import search as search_svc
 from .services import tree as tree_svc
 from .services import themes as themes_svc
+from .services import tutor as tutor_svc
 
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATES = Jinja2Templates(directory=str(ROOT / "templates"))
@@ -156,6 +157,13 @@ class TierIn(BaseModel):
     tier: str
 
 
+# ⚠️ 必须定义在模块级：本文件有 `from __future__ import annotations`，
+# 函数内定义的模型类，FastAPI 在运行时解析不到注解（PEP 563 下局部名字不进
+# 模块命名空间）→ 它会把 `payload` 当成 query 参数，POST 直接 422。
+class TutorIn(BaseModel):
+    enabled: bool
+
+
 class ModeIn(BaseModel):
     mode: str
 
@@ -229,6 +237,7 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
             "stats": store.subject_stats(conn, int(subject["id"])),
             "embed_status": embed.status(settings),
             "card_tier": cards_svc.get_tier(conn),
+            "tutor_enabled": tutor_svc.get_enabled(conn),
             "asset_v": ASSET_VERSION,
             "observation": observe_svc.summary(conn, int(subject["id"])),
         }
@@ -803,6 +812,21 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
             )
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(502, f"抽卡失败：{exc}") from exc
+
+    @app.get("/api/config/tutor")
+    def api_get_tutor(conn=Depends(get_conn)):
+        cfg, errors = tutor_svc.load_config(conn)
+        return {
+            "enabled": cfg.enabled,
+            "failure_threshold": cfg.failure_threshold,
+            "research_per_step": cfg.research_per_step,
+            "state_budget": cfg.state_budget,
+            "invalid_keys": errors,   # GC28：非法配置必须让页面看得见
+        }
+
+    @app.post("/api/config/tutor")
+    def api_set_tutor(payload: TutorIn, conn=Depends(get_conn)):
+        return {"enabled": tutor_svc.set_enabled(conn, payload.enabled)}
 
     @app.get("/api/config/card_tier")
     def api_get_tier(conn=Depends(get_conn)):

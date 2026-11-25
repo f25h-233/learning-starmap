@@ -18,7 +18,7 @@ from typing import Any, Iterator
 from .. import prompts, store
 from ..config import Settings
 from ..llm import complete, stream as llm_stream
-from . import indexer
+from . import indexer, tutor
 
 MAX_HISTORY_MESSAGES = 24
 MAX_HISTORY_CHARS = 24_000
@@ -40,6 +40,44 @@ def _history_for_llm(conn, session_id: int) -> list[dict]:
         total += len(content)
     out.reverse()
     return out
+
+
+def build_messages(
+    conn,
+    settings: Settings,
+    session_id: int,
+    text: str,
+    *,
+    state_block: str = "",
+    image_parts: list[dict] | None = None,
+) -> list[dict]:
+    """拼这一轮的 messages。
+
+    GC27：状态块拼在**最后一条 user 消息正文的最前面**，不进 system。
+    system 必须逐字稳定（GC5：缓存命中与未命中的价差 50 倍以上）。
+
+    引导关掉时状态块一律不注入：关掉引导就该**整条链路退回旧行为**，
+    留着状态块等于半开——模型会看到相位却没有人设解释它。
+    """
+    enabled = tutor.get_enabled(conn)
+    system_prompt = prompts.load("chat_system" if enabled else "chat_system_min")
+    if not enabled:
+        state_block = ""
+
+    messages: list[dict] = [{"role": "system", "content": system_prompt}]
+    messages.extend(_history_for_llm(conn, session_id))
+    # ⚠️ 本轮 user 消息在调用本函数**之前**就已落库 → `_history_for_llm` 会把它当成
+    #    历史的最后一条带上来。弹掉且**只弹这一条**，再用带状态块的正文补回去。
+    #    必须用 `if` 不用 `while`：`while` 会一路弹掉前几轮的 user 消息
+    #    （连说两句同一个问题时，真实历史就被静默吃掉了）。这是本函数最容易错的地方。
+    if messages and messages[-1]["role"] == "user":
+        messages.pop()
+    body = (state_block + "\n\n" + text).strip() if state_block else text
+    if image_parts:
+        messages.append({"role": "user", "content": [{"type": "text", "text": body}, *image_parts]})
+    else:
+        messages.append({"role": "user", "content": body})
+    return messages
 
 
 def _image_part(path: str) -> dict | None:
@@ -88,6 +126,16 @@ def send_turn(
             if part:
                 parts.append(part)
 
+    # 状态块必须在**用户消息落库之前**算好：`note_user_turn` 要把这句话计入
+    # 失败 / 认领上一轮的零信息，而 `build_messages` 读到的是已落库的历史。
+    cfg, _errors = tutor.load_config(conn)
+    state = tutor.fold(conn, session_id) if cfg.enabled else tutor.TutorState()
+    if cfg.enabled:
+        state = tutor.note_user_turn(state, text, has_images=bool(parts))
+        state_block = tutor.render_state(state, cfg)
+    else:
+        state_block = ""
+
     user_message = store.add_message(
         conn,
         session_id,
@@ -98,12 +146,9 @@ def send_turn(
     indexer.index_message(conn, settings, user_message)
     _auto_title(conn, session_id, text or "（图片）")
 
-    messages: list[dict] = [{"role": "system", "content": prompts.load("chat_system")}]
-    messages.extend(_history_for_llm(conn, session_id))
-    if parts:
-        # 当前这一轮带图；历史里的图不再重复上传（省 token）
-        content: Any = [{"type": "text", "text": text}] + parts
-        messages[-1] = {"role": "user", "content": content}
+    messages = build_messages(
+        conn, settings, session_id, text, state_block=state_block, image_parts=parts or None
+    )
 
     # 文本和图片对模型是等价的输入，同一条消息、同一个模型，不另开「视觉」通道
     result = complete(
@@ -116,17 +161,53 @@ def send_turn(
         session_id=session_id,
     )
 
-    assistant = store.add_message(
-        conn,
-        session_id,
-        "assistant",
-        result.text,
-        model=result.model,
-        tokens_in=result.tokens_in,
-        tokens_out=result.tokens_out,
-    )
+    # 落库的是**剥过标记**的正文（标记是给状态机的，不给用户看）；
+    # 但 `apply_actions` 拿的是**模型原文**——六段 / 四段都在原文里，且
+    # `_parse_labeled` 会自己剔掉标记行（R13），不需要我们再剥一次。
+    clean, actions = tutor.split_markers(result.text)
+    meta: dict[str, Any] = {}
+    if cfg.enabled:
+        prereq = _prereq_for(conn, session, state)
+        new_state, notes = tutor.apply_actions(
+            state, actions, text=result.text, user_text=text,
+            has_images=bool(parts), seq=int(user_message["id"]), prereq=prereq, cfg=cfg,
+        )
+        # 水位必须在 dump **之前**推进，并把旧值交给 persist。
+        # 反过来的话（brief 原顺序：先 dump 进 meta、再 persist 推进），meta 里存的是
+        # 旧水位 → 下一轮 fold 读回来会把握过的事件再写一遍 evidence（实测 3 轮 = 2 行）。
+        since = new_state.persisted
+        new_state.persisted = len(new_state.events)
+        assistant = store.add_message(
+            conn, session_id, "assistant", clean or result.text,
+            model=result.model, tokens_in=result.tokens_in, tokens_out=result.tokens_out,
+            # ⚠️ 键名只能是 `tutor` / `notes`：`store.latest_tutor_meta` 用
+            #    `meta_json LIKE '%"tutor"%'` 做**子串匹配**，任何名字里带 tutor 的
+            #    其它键（如 tutor_notes）都会让它误命中到没有状态的消息上（R14）。
+            meta={"tutor": new_state.dump(), "notes": notes},
+        )
+        tutor.persist(
+            conn, new_state, session_id=session_id,
+            message_id=int(assistant["id"]), since=since,
+        )
+        meta = {"notes": notes, "phase": new_state.phase}
+    else:
+        assistant = store.add_message(
+            conn, session_id, "assistant", result.text,
+            model=result.model, tokens_in=result.tokens_in, tokens_out=result.tokens_out,
+        )
+
     indexer.index_message(conn, settings, assistant)
-    return {"message": assistant, "model": result.model, "latency_ms": result.latency_ms}
+    return {
+        "message": assistant,
+        "model": result.model,
+        "latency_ms": result.latency_ms,
+        "tutor": meta,
+    }
+
+
+def _prereq_for(conn, session: dict, state: tutor.TutorState) -> dict | None:
+    """T8 接上真实的前置查询；本任务先返回 None（保持装配点存在）。"""
+    return None
 
 
 def _image_parts(paths: list[str], settings: Settings) -> tuple[list[dict], list[dict]]:
@@ -162,15 +243,25 @@ def stream_turn(
         raise ValueError(f"会话不存在：{session_id}")
 
     llm_parts, stored_parts = _image_parts(image_paths or [], settings)
+    # 同 `send_turn`：状态块必须在 user 消息落库**之前**算好。
+    cfg, _errors = tutor.load_config(conn)
+    if cfg.enabled:
+        state = tutor.note_user_turn(
+            tutor.fold(conn, session_id), text, has_images=bool(llm_parts)
+        )
+        state_block = tutor.render_state(state, cfg)
+    else:
+        state = tutor.TutorState()
+        state_block = ""
+
     user_message = store.add_message(conn, session_id, "user", text, parts=stored_parts or None)
     indexer.index_message(conn, settings, user_message)
     _auto_title(conn, session_id, text or "（图片）")
     yield {"type": "user", "message_id": int(user_message["id"])}
 
-    messages: list[dict] = [{"role": "system", "content": prompts.load("chat_system")}]
-    messages.extend(_history_for_llm(conn, session_id))
-    if llm_parts:
-        messages[-1] = {"role": "user", "content": [{"type": "text", "text": text}] + llm_parts}
+    messages = build_messages(
+        conn, settings, session_id, text, state_block=state_block, image_parts=llm_parts or None
+    )
 
     started = time.time()
     content_buf: list[str] = []
@@ -197,25 +288,49 @@ def stream_turn(
             yield {"type": "content", "delta": chunk["content"]}
 
     elapsed_ms = int((time.time() - started) * 1000)
-    answer = "".join(content_buf)
-    meta = {
+    raw = "".join(content_buf)
+    # 流式路径与 `send_turn` 完全同一套：落库剥标记、状态机吃原文。
+    # ⚠️ 前端拿到的是**逐字流**（用户已经看见标记了），这里剥的只是落库正文；
+    #    要前端也不显示，得在 SSE 层做缓冲，那是 T5/前端的事，不在本任务。
+    clean, actions = tutor.split_markers(raw)
+    meta: dict[str, Any] = {
         "reasoning": "".join(reasoning_buf) or None,
         "elapsed_ms": elapsed_ms,
     }
+    tutor_meta: dict[str, Any] = {}
+    new_state: tutor.TutorState | None = None
+    if cfg.enabled:
+        new_state, notes = tutor.apply_actions(
+            state, actions, text=raw, user_text=text,
+            has_images=bool(llm_parts), seq=int(user_message["id"]), prereq=None, cfg=cfg,
+        )
+        # 水位先进位再 dump，旧值交给 persist（与 send_turn 同一理由，见那边的注释）
+        since = new_state.persisted
+        new_state.persisted = len(new_state.events)
+        # 键名只能是 tutor / notes（R14：latest_tutor_meta 是子串匹配）
+        meta["tutor"] = new_state.dump()
+        meta["notes"] = notes
+        tutor_meta = {"notes": notes, "phase": new_state.phase}
     message = store.add_message(
         conn,
         session_id,
         "assistant",
-        answer,
+        (clean or raw) if cfg.enabled else raw,
         model=model or None,
         tokens_in=usage.get("prompt_tokens"),
         tokens_out=usage.get("completion_tokens"),
         meta=meta,
     )
+    if new_state is not None:
+        tutor.persist(
+            conn, new_state, session_id=session_id,
+            message_id=int(message["id"]), since=since,
+        )
     indexer.index_message(conn, settings, message)
     yield {
         "type": "done",
         "message_id": int(message["id"]),
         "model": model,
         "elapsed_ms": elapsed_ms,
+        "tutor": tutor_meta,
     }

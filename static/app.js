@@ -744,6 +744,15 @@ async function setTier(tier) {
   }
 }
 
+async function setTutor(value) {
+  try {
+    await postJSON('/api/config/tutor', { enabled: value === '1' });
+    location.reload();
+  } catch (err) {
+    alert('设置失败：' + err.message);
+  }
+}
+
 async function buildDigest(sessionId) {
   setHint('正在把本场收成几条线索…');
   try {

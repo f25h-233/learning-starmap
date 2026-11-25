@@ -53,6 +53,13 @@
           <option value="high" {{ 'selected' if card_tier == 'high' else '' }}>高</option>
         </select>
       </label>
+      <label class="tier-picker" title="关掉就退回旧版人设：不带相位、不核查、不拦">
+        引导
+        <select onchange="setTutor(this.value)">
+          <option value="1" {{ 'selected' if tutor_enabled else '' }}>开</option>
+          <option value="0" {{ 'selected' if not tutor_enabled else '' }}>关</option>
+        </select>
+      </label>
       <div class="embed {{ 'ok' if embed_status.available else 'off' }}">
         嵌入：{{ '本地模型在线' if embed_status.available else '未启用，检索退化为关键词' }}
       </div>
