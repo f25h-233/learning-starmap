@@ -151,7 +151,9 @@ ROW5 = first_line(S663, "| ✅ M1.5-5 |")
 harness.check("M1.5-5 明说 leech 降级未做", "leech" in ROW5 and "未做" in ROW5, ROW5)
 ROW6 = first_line(S663, "| ✅ M1.5-6 |")
 harness.check("M1.5-6 写「归档率」而不是「删除率」", "归档率" in ROW6 and "删除率" not in ROW6, ROW6)
-harness.check("M1.5-6 明说 gate_uses 只是 0 占位", "gate_uses" in ROW6 and "占位" in ROW6, ROW6)
+# M1.6-T11 改口径：gate_uses 已从 gate_log 真查，「占位」这个词不再是事实。
+harness.check("M1.5-6 行说明 gate_uses 已接线（不再是硬编码）",
+              "gate_uses" in ROW6 and ("接线" in ROW6 or "真查" in ROW6), ROW6)
 harness.check("M1.5-6 明说测验正确率归 M3", "相关测验正确率（M3）" in ROW6, ROW6)
 M157 = first_line(S663, "| M1.5-7 |")
 harness.check("M1.5-7 行仍写「不是默认」", "不是默认" in M157, M157)

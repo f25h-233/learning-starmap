@@ -104,8 +104,14 @@ harness.check(
 print("④ 主题打开数")
 harness.check("theme_views 存在", "theme_views" in summary, str(sorted(summary)))
 
-print("⑤ M2 前闸门键留位且为 0")
-harness.check("gate_uses = 0", summary["gate_uses"] == 0, str(summary["gate_uses"]))
+print("⑤ gate_uses 已是真查（M1.6-12 接线），M2 之前表里没行所以是 0")
+# M1.6-T11 改口径：这行原来断言的是「硬编码 0 占位」。现在 gate_uses 从 gate_log
+# 真查（`m16_11_cards_wire.py` ⑤c 用「插一行就变 1」钉住它真在查），
+# 这里的 0 变成「这张表目前确实没有行」，而不是「这个键是常量」。
+harness.check("gate_uses = 0（真查 gate_log；M2 之前表里没行）",
+              summary["gate_uses"] == 0, str(summary["gate_uses"]))
+harness.check("tutor 三态计数齐全",
+              set(summary["tutor_verdicts"]) == {"pass", "fail", "undecided"}, str(summary["tutor_verdicts"]))
 
 print("⑥ 侧栏不再显示确认率，显示新的三个数")
 html = client.get(f"/chat?subject=math&session_id={s2}").text

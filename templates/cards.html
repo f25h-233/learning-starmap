@@ -36,13 +36,13 @@
 
   {% if cards %}
     {% for c in cards %}
-    <article class="card-item{{ ' is-self' if c.source_kind == 'self' else '' }}">
+    <article class="card-item{{ ' is-self' if c.source_kind == 'self' and c.source_quote_verified != 0 else '' }}">
       <div class="card-item-head">
         <a href="/card/{{ c.id }}" title="{{ c.title }}">{{ c.short_title or c.title }}</a>
         <span class="chip">{{ '招式卡' if c.card_type == 'move' else '理解卡' }}</span>
         <span class="chip">{{ {'upper': '上层', 'middle': '中层', 'lower': '下层'}.get(c.layer, '') }}</span>
         {% if c.status == 'draft' %}<span class="chip ghost">新</span>{% endif %}
-        {% if c.source_kind == 'self' %}<span class="chip self">我悟的</span>{% endif %}
+        {% if c.source_kind == 'self' and c.source_quote_verified != 0 %}<span class="chip self">我悟的</span>{% elif c.source_kind == 'self' %}<span class="chip ghost">我悟的（原话待核）</span>{% endif %}
         {% for t in c.tags %}<span class="chip ghost">{{ t }}</span>{% endfor %}
       </div>
       <div class="draft-essence">{{ c.trigger_text or c.intuition or c.boundary or c.action or '' }}</div>

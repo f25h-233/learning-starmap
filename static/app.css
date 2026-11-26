@@ -341,6 +341,9 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
   border-radius: 0 8px 8px 0; font-size: 14px; color: var(--text);
 }
 .source-quote.is-self { border-left-color: var(--gold); background: var(--gold-soft); }
+/* 原话对不上本轮 transcript（模型编的）：降级成普通引语，别让它冒充「他说的」 */
+.source-quote.is-unverified { border-left-color: var(--line); background: transparent; opacity: .85; }
+.source-quote.is-unverified b { color: var(--muted); }
 .source-quote b { display: inline-block; margin-right: 8px; color: var(--muted); font-weight: 600; }
 .source-quote.is-self b { color: var(--gold-ink); }
 

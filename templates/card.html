@@ -8,7 +8,7 @@
       <h2>{{ card.title }}</h2>
       <span class="chip">{{ '招式卡' if card.card_type == 'move' else '理解卡' }}</span>
       {% if card.status == 'draft' %}<span class="chip ghost">新</span>{% endif %}
-      {% if card.source_kind == 'self' %}<span class="chip self">我悟的</span>{% else %}<span class="chip">借外物</span>{% endif %}
+      {% if card.source_kind == 'self' and card.source_quote_verified != 0 %}<span class="chip self">我悟的</span>{% elif card.source_kind == 'self' %}<span class="chip ghost">我悟的（原话待核）</span>{% else %}<span class="chip">借外物</span>{% endif %}
     </div>
 
     {% if card.signal and card.signal != 'context_only' %}
@@ -16,7 +16,7 @@
     {% endif %}
 
     {% if card.source_quote %}
-    <div class="source-quote{{ ' is-self' if card.source_kind == 'self' else '' }}">
+    <div class="source-quote{% if card.source_kind == 'self' %}{{ ' is-self' if card.source_quote_verified != 0 else ' is-unverified' }}{% endif %}">
       <b>{{ '他当时说' if card.source_role != 'teacher' else '老师当时讲' }}</b>
       「{{ card.source_quote }}」
     </div>

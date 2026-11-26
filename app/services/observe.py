@@ -144,6 +144,32 @@ def summary(conn, subject_id: int | None = None) -> dict:
             0,
         )
     )
+    # 证据类 / 闸门日志**都没有 subject_id 列**（只有 session_id），所以这两族
+    # 查询不能用 `_subject_clause`（它产出 `AND subject_id = ?`，直接拼会
+    # `no such column`）。用**会话归属**过滤：学科 → 它的所有会话 → 那些会话的行。
+    # ⚠️ 不许为了「让查询跑通」丢掉学科过滤——那会让侧栏显示全站数字。
+    ev_clause, ev_params = (
+        (" AND session_id IN (SELECT id FROM session WHERE subject_id = ?)", (subject_id,))
+        if subject_id is not None else ("", ())
+    )
+    # 闸门使用次数：**由服务端在拦截那一刻写 gate_log**，不靠模型上报
+    #（对标项目的教训：任何计数如果依赖模型主动调用，真实使用中会静默永不触发）。
+    # 「放行」也是一次闸门使用：这个数回答的是「闸门有没有在跑」，不是「拦了几个」。
+    gate_uses = int(scalar(conn, "SELECT COUNT(*) FROM gate_log WHERE 1 = 1" + ev_clause, ev_params, 0))
+    tutor_verifies = int(
+        scalar(conn, "SELECT COUNT(*) FROM evidence WHERE kind = 'tutor_verify' AND 1 = 1" + ev_clause,
+               ev_params, 0)
+    )
+    # GC7：`grade IS NULL` ≠ 0 分 ≠ 没通过。三态分开数，绝不把「无法判断」并进 fail
+    #（那会让「模型诚实说不知道」看起来像「模型判错了」）。
+    tutor_verdicts = {
+        "pass": int(scalar(conn, "SELECT COUNT(*) FROM evidence WHERE kind = 'tutor_verify' "
+                                 "AND grade = 1.0 AND 1 = 1" + ev_clause, ev_params, 0)),
+        "fail": int(scalar(conn, "SELECT COUNT(*) FROM evidence WHERE kind = 'tutor_verify' "
+                                 "AND grade = 0.0 AND 1 = 1" + ev_clause, ev_params, 0)),
+        "undecided": int(scalar(conn, "SELECT COUNT(*) FROM evidence WHERE kind = 'tutor_verify' "
+                                      "AND grade IS NULL AND 1 = 1" + ev_clause, ev_params, 0)),
+    }
     return {
         "cards_active": active,
         "cards_draft": draft,
@@ -159,5 +185,7 @@ def summary(conn, subject_id: int | None = None) -> dict:
         "archive_pct": f"{round(archive_rate * 100)}%" if archive_rate is not None else "—",
         "digest_open_rate": digest_open_rate,
         "digest_pct": f"{round(digest_open_rate * 100)}%" if digest_open_rate is not None else "—",
-        "gate_uses": 0,   # M2 接 gate_log 后填；先留键，免得页面到处加 if
+        "gate_uses": gate_uses,
+        "tutor_verifies": tutor_verifies,
+        "tutor_verdicts": tutor_verdicts,
     }

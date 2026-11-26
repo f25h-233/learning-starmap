@@ -267,6 +267,75 @@ def _format_catalog(nodes: list[dict]) -> str:
     return "\n".join(lines)
 
 
+# ── 原话逐字校验（M1.6-11 / C1） ─────────────────────────────────────
+
+_WS = re.compile(r"\s+")
+
+
+def _norm_for_quote(text: str) -> str:
+    """归一化空白后比对。模型常把换行拉平成一句话，那是忠实引用，不该判假。"""
+    return _WS.sub("", text or "")
+
+
+def verify_source_quote(quote: str | None, transcript: str) -> bool | None:
+    """这句原话在不在本轮 transcript 里。
+
+    None  = 没给原话（不适用，不写校验位）
+    True  = 在（逐字，允许空白差异）
+    False = 不在（编的）
+
+    提示词一直要求「逐字引用」，此前代码侧零校验——模型编一句像模像样的话，
+    UI 照样给金边。这道校验是「金色 = 他自己说过」这个承诺的唯一物理实现。
+
+    方向偏保守：对不上就降级（不给金边），代价是一句忠实引用被截断时也被降级——
+    宁可少给一次金边，也不给一次假金边。
+    """
+    if not quote or not str(quote).strip():
+        return None
+    return _norm_for_quote(str(quote)) in _norm_for_quote(transcript)
+
+
+def _tutor_sections(transcript: str) -> dict | None:
+    """如果这一轮是引导模式的六段格式，按标签切出字段。
+
+    `parse_step_block` 缺【请执行】或【合格标准】就返回 None —— 自由对话不会误命中。
+    """
+    from . import tutor as tutor_svc  # 局部 import 避免循环
+
+    block = tutor_svc.parse_step_block(transcript)
+    if block is None:
+        return None
+    verify = tutor_svc.parse_verify_block(transcript)
+    return {
+        "trigger_text": "；".join(x for x in (block["goal"], block["standard"]) if x),
+        "action": block["action"],
+        "failure": (f"{verify['verdict']}：{verify['reason']}"
+                    if verify and tutor_svc.norm_verdict(verify["verdict"]) == "不通过" else None),
+        "advice": verify["advice"] if verify else None,
+    }
+
+
+def _fill_from_sections(raw: dict, sections: dict | None) -> dict:
+    """按段兜底：只有模型给的字段为空时才用。
+
+    ⚠️ **必须作用在 `raw`（原始字段）上、且在「缺触发/动作就丢卡」之前跑。**
+    brief 原稿是作用在 `sanitize_card` 的**返回值**上，那样 `trigger_text` / `action`
+    两条分支永远不可达：能走到 `return` 就说明这两个字段本来就非空（为空已经
+    `return None` 了）。于是「按段兜底」对招式卡是死代码——而六段格式里模型
+    只给标题、字段全在标签里，正是它最该生效的场景。
+    """
+    if not sections:
+        return raw
+    merged = dict(raw)
+    if not (merged.get("trigger") or merged.get("trigger_text")) and sections.get("trigger_text"):
+        merged["trigger_text"] = clean_text(sections["trigger_text"], 500)
+    if not merged.get("action") and sections.get("action"):
+        merged["action"] = clean_text(sections["action"], 1000)
+    if not merged.get("failure") and sections.get("failure"):
+        merged["failure"] = clean_text(sections["failure"], 800)
+    return merged
+
+
 # ── 校验与清洗 ────────────────────────────────────────────────────────
 
 
@@ -297,12 +366,24 @@ def _pick_tags(value: Any) -> list[str]:
     return kept or tags[:3]
 
 
-def sanitize_card(raw: dict) -> dict | None:
+def sanitize_card(raw: dict, sections: dict | None = None) -> dict | None:
+    """清洗模型给的原始卡。
+
+    `sections` = `_tutor_sections()` 的产物（引导模式六段）。**不传时行为完全不变**；
+    传了也只在模型自己没给该字段时兜底——模型给的永远优先。
+    """
     if not isinstance(raw, dict):
         return None
+    raw = _fill_from_sections(raw, sections)
     card_type = str(raw.get("card_type") or "").strip().lower()
     if card_type not in ("move", "understand"):
-        card_type = "move" if raw.get("trigger") else "understand"
+        # 六段格式下模型常常只给 `trigger_text`（由 sections 兜底），没有 `trigger`。
+        # ⚠️ 但**理解卡字段在的时候一律按理解卡**：sections 会把 `trigger_text` 填进
+        #    每张卡，若无条件据此判 move，一张有 intuition 的理解卡会被当招式卡、
+        #    intuition 整段丢掉（原实现 `raw.get("trigger")` 为空时判 understand）。
+        has_understand = bool(raw.get("intuition") or raw.get("lineage") or raw.get("boundary"))
+        looks_move = bool(raw.get("trigger")) or bool(sections and raw.get("trigger_text"))
+        card_type = "move" if (looks_move and not has_understand) else "understand"
 
     title = clean_text(raw.get("title"), 200)
     if not title:
@@ -505,6 +586,7 @@ def extract_from_turn(
         tier_cfg=TIERS[tier],
         skip_value_filter=skip_value_filter,
         inbox_id=inbox_id,
+        transcript=transcript,
     )
 
     # 「自己悟的」兜底：学生明确强调过，但常规抽卡一张 self 卡都没给。
@@ -571,16 +653,26 @@ def _persist_cards(
     tier_cfg: dict,
     skip_value_filter: bool,
     inbox_id: int,
+    transcript: str,
 ) -> tuple[list[dict], int, int]:
-    """把模型给的原始卡清洗、过滤、落库。抽卡主路与「自悟兜底」共用。"""
+    """把模型给的原始卡清洗、过滤、落库。抽卡主路与「自悟兜底」共用。
+
+    `transcript` = 本轮对话原文：`source_quote` 要拿它做逐字校验（M1.6-11 / C1）。
+    在此之前「逐字引用」只是提示词里的一句请求，代码侧零校验。
+    """
     created: list[dict] = []
     skipped_duplicate = 0
     skipped_signal = 0
+    sections = _tutor_sections(transcript)
 
     for raw in raw_cards:
-        card = sanitize_card(raw)
+        card = sanitize_card(raw, sections)
         if card is None:
             continue
+        # 原话校验：None（没给原话）不写校验位；对不上 → 0，UI 不显示金边。
+        # 写 `None` 而不是 1：没给原话 ≠ 已核对通过，也 ≠ 编的。
+        quoted = verify_source_quote(card.get("source_quote"), transcript)
+        card["source_quote_verified"] = None if quoted is None else (1 if quoted else 0)
         raw_signal = str(raw.get("signal") or "").strip().lower()
         card["signal"] = _pick_signal(raw_signal)
         card["value_score"] = _pick_value(raw.get("value"))
@@ -710,6 +802,7 @@ def _extract_self_discovery(
         tier_cfg={"cap": 1, "min_value": 0.0, "signals": set(VALID_SIGNALS), "note": ""},
         skip_value_filter=True,
         inbox_id=inbox_id,
+        transcript=transcript,
     )
     return created
 

@@ -453,6 +453,7 @@ CARD_COLUMNS = (
     "tags",
     "source_kind",
     "source_quote",
+    "source_quote_verified",   # M1.6-11：NULL 没校验 / 1 对上 / 0 对不上（编的）
     "source_role",
     "status",
     "outcome",

@@ -41,11 +41,11 @@
     <h3>挂在这里的卡（{{ cards | length }}）</h3>
     {% if cards %}
       {% for c in cards %}
-      <article class="card-item{{ ' is-self' if c.source_kind == 'self' else '' }}">
+      <article class="card-item{{ ' is-self' if c.source_kind == 'self' and c.source_quote_verified != 0 else '' }}">
         <div class="card-item-head">
           <a href="/card/{{ c.id }}">{{ c.title }}</a>
           <span class="chip">{{ '招式卡' if c.card_type == 'move' else '理解卡' }}</span>
-          {% if c.source_kind == 'self' %}<span class="chip self">我悟的</span>{% else %}<span class="chip">借外物</span>{% endif %}
+          {% if c.source_kind == 'self' and c.source_quote_verified != 0 %}<span class="chip self">我悟的</span>{% elif c.source_kind == 'self' %}<span class="chip ghost">我悟的（原话待核）</span>{% else %}<span class="chip">借外物</span>{% endif %}
         </div>
         {% if c.trigger_text %}<div class="field"><b>触发</b>{{ c.trigger_text }}</div>{% endif %}
         {% if c.action %}<div class="field"><b>动作</b>{{ c.action }}</div>{% endif %}

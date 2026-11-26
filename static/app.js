@@ -688,16 +688,20 @@ function bindTutorEscape(sessionId2) {
 function draftCard(card) {
   const wrap = document.createElement('div');
   const isSelf = card.source_kind === 'self';
-  wrap.className = 'draft-card' + (isSelf ? ' is-self' : '');
+  // 金边 = 自己悟的 **且** 原话没被证伪（M1.6-11）。
+  // `!= 0` 而不是 `=== 1`：null（历史卡 / 没给原话）不算可疑，照旧显示金边。
+  // JS 的 `null != 0` 是 true、`0 != 0` 是 false —— 与 Jinja 侧 `!= 0` 同义。
+  const gold = isSelf && card.source_quote_verified != 0;
+  wrap.className = 'draft-card' + (gold ? ' is-self' : '');
   const title = document.createElement('div');
   title.className = 'draft-title';
   title.textContent = card.short_title || card.title;
   title.title = card.title;
   if (isSelf) {
     const badge = document.createElement('span');
-    badge.className = 'chip self';
+    badge.className = gold ? 'chip self' : 'chip ghost';
     badge.style.marginLeft = '6px';
-    badge.textContent = '我悟的';
+    badge.textContent = gold ? '我悟的' : '我悟的（原话待核）';
     title.appendChild(badge);
   }
   const essence = document.createElement('div');

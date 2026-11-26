@@ -45,6 +45,11 @@
       <div class="stat observe">
         归档 {{ observation.archive_pct }} · 收据展开 {{ observation.digest_pct }}
       </div>
+      <div class="stat observe">
+        核查 {{ observation.tutor_verifies }} 次
+        （通过 {{ observation.tutor_verdicts.pass }} / 不过 {{ observation.tutor_verdicts.fail }} /
+        无法判断 {{ observation.tutor_verdicts.undecided }}）
+      </div>
       <label class="tier-picker" title="低：只记被推翻/真卡住的；中：加上能迁移的；高：学新东西时多记一些">
         抽卡密度
         <select onchange="setTier(this.value)">
@@ -194,8 +199,8 @@
     </h3>
     <div id="just-accepted">
       {% for c in just_accepted %}
-      <div class="draft-card{{ ' is-self' if c.source_kind == 'self' else '' }}" data-id="{{ c.id }}">
-        <div class="draft-title" title="{{ c.title }}">{{ c.short_title or c.title }}{% if c.source_kind == 'self' %}<span class="chip self" style="margin-left:6px">我悟的</span>{% endif %}</div>
+      <div class="draft-card{{ ' is-self' if c.source_kind == 'self' and c.source_quote_verified != 0 else '' }}" data-id="{{ c.id }}">
+        <div class="draft-title" title="{{ c.title }}">{{ c.short_title or c.title }}{% if c.source_kind == 'self' and c.source_quote_verified != 0 %}<span class="chip self" style="margin-left:6px">我悟的</span>{% elif c.source_kind == 'self' %}<span class="chip ghost" style="margin-left:6px">我悟的（原话待核）</span>{% endif %}</div>
         <div class="draft-actions">
           <a class="btn btn-small ghost" href="/card/{{ c.id }}">全文</a>
           <button class="btn btn-small ghost" onclick="undoAccept({{ c.id }})">撤回</button>
@@ -213,8 +218,8 @@
       <div id="drafts-panel">
         {% if drafts %}
           {% for c in drafts %}
-          <div class="draft-card{{ ' is-self' if c.source_kind == 'self' else '' }}" data-id="{{ c.id }}">
-            <div class="draft-title" title="{{ c.title }}">{{ c.short_title or c.title }}{% if c.source_kind == 'self' %}<span class="chip self" style="margin-left:6px">我悟的</span>{% endif %}</div>
+          <div class="draft-card{{ ' is-self' if c.source_kind == 'self' and c.source_quote_verified != 0 else '' }}" data-id="{{ c.id }}">
+            <div class="draft-title" title="{{ c.title }}">{{ c.short_title or c.title }}{% if c.source_kind == 'self' and c.source_quote_verified != 0 %}<span class="chip self" style="margin-left:6px">我悟的</span>{% elif c.source_kind == 'self' %}<span class="chip ghost" style="margin-left:6px">我悟的（原话待核）</span>{% endif %}</div>
             <div class="draft-essence">{{ c.trigger_text or c.intuition or c.boundary or '' }}</div>
             <div class="draft-actions">
               <button class="btn btn-small primary" onclick="confirmCard({{ c.id }})">收下</button>
