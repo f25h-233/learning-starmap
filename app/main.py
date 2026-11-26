@@ -206,8 +206,13 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
     boot = db.connect(settings.db_path)
     try:
         db.migrate(boot)
-        for slug, name, desc in SEED_SUBJECTS:
-            store.ensure_subject(boot, slug, name, desc)
+        # 配置里有 [seed].subjects 就用它（发行版靠这个换成自己的学科）；
+        # 没写就还是原来那两个，测试和历史数据完全不受影响。
+        seeds = settings.seed_subjects or [
+            {"slug": s, "name": n, "description": d} for s, n, d in SEED_SUBJECTS
+        ]
+        for item in seeds:
+            store.ensure_subject(boot, item["slug"], item["name"], item["description"])
         indexer_svc.reconcile_stale(boot)
         # M1.5-5：超期草稿归档。启动时做一次，不建定时任务（GC19 不排程）。
         expired = cards_svc.expire_drafts(boot, settings)

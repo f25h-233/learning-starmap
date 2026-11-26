@@ -79,6 +79,29 @@ class Settings:
     def images_dir(self) -> Path:
         return self.data_dir / "images"
 
+    # ── 首跑种子 ────────────────────────────────────────────────────
+    @property
+    def seed_subjects(self) -> list[dict[str, str]]:
+        """首跑要种哪些学科。配置里没写 [seed].subjects 时用调用方给的缺省值。
+
+        发行版靠这个把「高等数学 / Python」换成自己的两棵树；
+        不写就还是原来那两个，测试和日常使用完全不受影响。
+        """
+        raw = (self.raw.get("seed") or {}).get("subjects")
+        if not raw:
+            return []
+        out: list[dict[str, str]] = []
+        for item in raw:
+            if isinstance(item, dict):
+                out.append(
+                    {
+                        "slug": str(item.get("slug", "")),
+                        "name": str(item.get("name", "")),
+                        "description": str(item.get("description", "")),
+                    }
+                )
+        return [s for s in out if s["slug"] and s["name"]]
+
     # ── 模型 ────────────────────────────────────────────────────────
     @property
     def chat_section(self) -> dict[str, Any]:
