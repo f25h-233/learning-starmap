@@ -655,5 +655,63 @@ marks2 = ",".join("?" for _ in over_ids)
 conn.execute(f"UPDATE card SET status = 'deprecated' WHERE id IN ({marks2})", over_ids)
 conn.commit()
 
+print("⑲ 新页面的类都有真样式（否则事实区与解释区看不出来）")
+# ⚠️ **不许写成子串检查**：`".receipt-section" in CSS` 是假断言——下一行要断言的
+# `.receipt-section.explain` 必然把 `.receipt-section` 也命中，两条断言互相兜底，
+# 删掉任意一条规则都还是绿的。这里按**规则块**精确匹配选择器：
+# `re.escape(sel) + r"\s*\{"` 只有在选择器**正好是** sel 时才会命中
+# （`.receipt-section h3 {` 与 `.receipt-section.explain {` 都不是 `.receipt-section {`）。
+import re as _re
+
+_CSS = (ROOT_DIR / "static" / "app.css").read_text(encoding="utf-8")
+# 先剥注释：注释里出现选择器字样会制造幽灵命中（m15_05 的 css_rule 同一个理由）
+_CSS_NC = _re.sub(r"/\*[^*]*\*+([^/*][^*]*\*+)*/", " ", _CSS)
+
+
+def _rule(selector: str) -> str:
+    """取 `selector { … }` 的块内容；没有这条规则返回空串。"""
+    found = _re.search(_re.escape(selector) + r"\s*\{([^}]*)\}", _CSS_NC)
+    return found.group(1).strip() if found else ""
+
+
+_sec = _rule(".receipt-section")
+harness.check(".receipt-section 有规则", bool(_sec), "没有规则")
+harness.check(".receipt-section 带左边框（五段才有分隔感）", "border-left" in _sec, _sec[:120])
+
+_explain = _rule(".receipt-section.explain")
+harness.check(".receipt-section.explain 有**独立**规则（不是靠父规则）", bool(_explain),
+              "没有独立规则——解释区会与事实区长得一样")
+harness.check("解释区与事实区视觉分离（虚线 或 底色）",
+              ("dashed" in _explain) or ("background" in _explain), _explain[:160])
+harness.check("解释区不是实线（虚线才看得出「模型写的」）",
+              "dashed" in _explain and "solid" not in _explain.split("dashed", 1)[1].split(";")[0],
+              _explain[:160])
+
+_gate = _rule(".receipt-gate")
+harness.check(".receipt-gate 有规则", bool(_gate), "没有规则")
+harness.check("确认门与上面内容分开（有上边框）", "border-top" in _gate, _gate[:160])
+
+# 规则里引用的 CSS 变量必须**真的定义了**：写 `var(--gold-soft)` 而 `:root` 里没有，
+# 浏览器会当空值——虚线和金底一起消失，页面回到「两区长得一样」而断言全绿。
+#
+# ⚠️ 不能硬列一串变量名去查 `:root`：那只验证「这几个名字存在」，不验证
+# **规则实际引用的**名字存在。变异「把 background 的 --gold-soft 改成 --gold-soft-typo」
+# 就曾 SURVIVE 过——必须从规则里把 `var(--x)` 抽出来，逐个对。
+_root_vars = _rule(":root")
+_explain_vars = _re.findall(r"var\(\s*(--[A-Za-z0-9_-]+)", _explain)
+harness.check("解释区确实引用了 CSS 变量（不是写死颜色）",
+              bool(_explain_vars) and "var(--gold" in _explain, _explain[:160])
+for _var in sorted(set(_explain_vars)):
+    harness.check(f"解释区引用的 {_var} 在 :root 里有定义",
+                  f"{_var}:" in _root_vars, f"{_var} 没定义 → 浏览器当空值，视觉分离消失")
+_all_vars = _re.findall(r"var\(\s*(--[A-Za-z0-9_-]+)", _sec + _gate + _explain)
+for _var in sorted(set(_all_vars)):
+    harness.check(f"三条规则引用的 {_var} 在 :root 里有定义",
+                  f"{_var}:" in _root_vars, str(sorted(set(_all_vars))))
+
+# 反方向：不能把**所有** receipt-section 都做成虚线金底——那样事实区也成了「模型写的」。
+harness.check("事实区那一条不是虚线",
+              "dashed" not in _sec, _sec[:160])
+
 conn.close()
 sys.exit(harness.finish("m16_10_receipt"))

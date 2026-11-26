@@ -567,6 +567,25 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
 .basic-supply[open] summary { border-bottom: 1px dashed var(--line); margin-bottom: 8px; }
 .basic-supply .digest-item { padding-left: 8px; }
 
+/* 学习记录（M1.6-10）：事实区与解释区必须是看得出来的两种东西。
+   本任务的核心设计是「模型改不了事实区」——如果两区在页面上长得一样，
+   用户就看不出这个区分，设计等于没做。所以：
+     事实区（五段）＝ 实线左边框，全是代码算的；
+     解释区（review / next）＝ 虚线金底，一眼看出是模型写的。 */
+.receipt-section { margin: 4px 0 14px; padding-left: 10px; border-left: 3px solid var(--line); }
+.receipt-section h3 { font-size: 15px; margin: 0 0 6px; }
+.receipt-section h4 { font-size: 13px; margin: 10px 0 4px; color: var(--muted); }
+/* 解释区：模型写的。虚线 + 金底，与代码算的事实区区分开 */
+.receipt-section.explain {
+  border-left-style: dashed; border-left-color: var(--gold);
+  background: var(--gold-soft); padding: 10px 12px; border-radius: 4px;
+}
+.receipt-section.explain h3 { color: var(--gold-ink); }
+.receipt-gate {
+  margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line);
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+}
+
 /* 星座：主题是一条条带分隔线的行；卡用网格铺开 */
 .theme-list { display: flex; flex-direction: column; }
 .theme-row {
