@@ -639,9 +639,14 @@ s8b, notes8b = tutor.apply_actions(
 harness.check("标准没变时不报锁定", not any("锁定" in n for n in notes8b), str(notes8b))
 harness.check("标准没变时也不许被改写", s8b.steps[0].standard == "你能写出 du=dx",
               s8b.steps[0].standard)
-# 不该锁的那一侧（二）：追加的新步不受锁——它的「第一次」就是新标准
+# 不该锁的那一侧（二）：追加的新步不受锁——它的「第一次」就是新标准。
+# ⚠️ 终审 F1 之后「往前跳」必须先有核查记录：直接 `plan step=2` 会被拦（plan 也是推进）。
+#    这里先给第 1 步记一条「不通过」——判据是「有没有 verdict」，不是「过没过」。
+#    这条夹具原本固化了 F1 要禁掉的行为（零核查跳步），改的是**夹具**不是断言口径。
+_s8_judged, _ = run(base(), "【核查结果】不通过\n【原因】先记一笔", marker_verdict="不通过",
+                    user_text="du=dx 写出来了", seq=19)
 s8c, _ = tutor.apply_actions(
-    base(), [tutor.Action("plan", {"step": "2"})], text=LOCK_TEXT,
+    _s8_judged, [tutor.Action("plan", {"step": "2"})], text=LOCK_TEXT,
     user_text="继续", has_images=False, seq=22, cfg=cfg,
 )
 harness.check("追加的新步用新标准（锁只锁已开的那一步）",

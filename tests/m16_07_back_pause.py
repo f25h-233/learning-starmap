@@ -440,6 +440,12 @@ def turn(model_text: str, user_text: str, label: str):
 s1 = turn(STEP1 + "@@TUTOR action=plan step=1", "想弄懂洛必达怎么用", "plan1")
 harness.check("[plan1] 停在第 1 步 / WAIT_FEEDBACK",
               s1.phase == "WAIT_FEEDBACK" and s1.current == 0, f"{s1.phase}/{s1.current}")
+# ⚠️ 终审 F1：`plan step=2` 也是推进——第 1 步必须先有「核查」或「跳过」记录，
+#    否则就是「不核查也能往前跳」。这里用 skip（不是 verify）：下面有一条断言数的是
+#    `kind='tutor_verify'` 的行数，用 verify 解锁会把它变成 2。跳过同样是合法出口。
+s2 = turn("这一步先跳过，直接规划第二步\n@@TUTOR action=skip reason=先看后面", "先开到第二步", "skip1")
+harness.check("[skip] 跳过记下来了", tutor.skipped(s2, "判型#1") is not None,
+              str(tutor.skipped(s2, "判型#1")))
 s2 = turn(STEP2 + "@@TUTOR action=plan step=2", "先开到第二步", "plan2")
 harness.check("[plan2] 到第 2 步（共两步）", s2.current == 1 and len(s2.steps) == 2,
               f"{s2.current}/{len(s2.steps)}")

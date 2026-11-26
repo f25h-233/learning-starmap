@@ -23,11 +23,13 @@ from .. import store
 SIX_LABELS = ("当前板块", "本步目标", "请执行", "预期结果", "请反馈", "合格标准")
 VERIFY_LABELS = ("核查结果", "原因", "建议", "下一步")
 
-# 状态块里永不裁剪的行（spec §6.7 M1.6-4）
-# ⚠️ R2 已裁定：【核查结论】与提示词里的【核查结果】是**两套故意不同的名字**，不许统一。
+# （这里曾有一个 `KEEP_ALWAYS = ("【当前板块】", …)` 常量。`render_state` 从没读过它：
+#  「永不裁」的唯一机制是**标签不在 TRIM_ORDER 里**，留一个没人消费的白名单只会骗后来人。
+#  与 R36 删掉的 NEVER_TRIM 同型；2026-11-26 终审 F4 再次删除，别再把它加回来。）
+#
+# ⚠️ R2 裁定仍然有效：【核查结论】与提示词里的【核查结果】是**两套故意不同的名字**，不许统一。
 #    前者是状态块里我们注入的一行（内容是「落盘了没有」），
 #    后者是模型正文输出的四段标签（VERIFY_LABELS，GC29 固定）。
-KEEP_ALWAYS = ("【当前板块】", "【本步目标】", "【请执行】", "【合格标准】", "【核查结论】")
 
 # ── 配置（GC28：非法值必须报出来，不许静默回落） ──────────────────────
 KEY_ENABLED = "tutor_enabled"
@@ -696,6 +698,21 @@ def _handle_plan(state, action, *, text, seq, prereq, notes, **_kw) -> None:
                   or skipped(state, target_key) is not None)
     if target < len(state.steps) and state.steps[target].section != step.section and judged:
         target = len(state.steps)          # 追加为新的一步
+    # F1：**plan 也是推进**。往前跳时，`current` 到 `target-1` 的每一步都必须有
+    # 「通过 / 不通过 / 无法判断」或「跳过」记录。否则模型用 `plan step=N` 就能跳过核查，
+    # 而且会把 `missed_verifies` 清零让降级机制失效——「不核查不推进」的承诺被打穿（GC26）。
+    # ⚠️ 检查范围含 `state.current` 本身：`plan step=2` 而计划里只有第 1 步时
+    #    （target = len(steps) = 1），跳过的正是**当前这一步**。
+    if target > state.current:
+        blocked = [
+            f"{state.steps[i].section}#{i + 1}"
+            for i in range(state.current, min(target, len(state.steps)))
+            if verdict_for(state, f"{state.steps[i].section}#{i + 1}") is None
+            and skipped(state, f"{state.steps[i].section}#{i + 1}") is None
+        ]
+        if blocked:
+            notes.append(f"上一步还没核查（{'、'.join(blocked)}），不能直接跳到第 {target + 1} 步。")
+            return
     if target < len(state.steps):
         # 计划受理锁：同一步的【合格标准】只认第一次写进来的那一份。
         frozen = state.steps[target]
@@ -708,10 +725,16 @@ def _handle_plan(state, action, *, text, seq, prereq, notes, **_kw) -> None:
 
     state.current = min(target, len(state.steps) - 1)
     goal = (action.args.get("goal") or "").strip()
-    if goal:
+    # F3：别把 `goal` 写成 == `original_goal`——那会让 `restore_goal` 的
+    # 「目标已恢复」守卫（`state.goal != state.original_goal`）**永假**，补完前置不恢复。
+    # 模型每轮把同一个 goal 重述一遍就会踩（`goal=学会第一换元法` 而 `original_goal` 正是它）。
+    # 补前置期间只有**真的换了目标**才写：「用户回到了原目标」该走恢复路径，不是覆盖。
+    if goal and goal != state.goal and goal != state.original_goal:
         state.goal = goal
     _append(state, "plan", seq=seq, step=state.step_key)
     state.phase = "WAIT_FEEDBACK"
+    # 走到这里只有两种情况：①没往前跳（原地重报 / 往后）；②往前跳了，但沿途每一步
+    # 都已有 verdict 或 skip（上面已校验）。所以这里清零不是「漂移也能清」。
     state.missed_verifies = 0
 
     if prereq:
@@ -928,7 +951,12 @@ def _handle_verify(state, action, *, text, user_text, has_images, seq, notes, **
         return
 
     _append(state, "verify", seq=seq, step=key, verdict=verdict,
-            evidence=evidence, reason=block["reason"][:400])
+            evidence=evidence, reason=block["reason"][:400],
+            # F2：记下**判的那一刻**在哪一步 / 哪个节点。`persist` 读的是这条事件而不是
+            # 最终 `state.node_id`——同一批里 `advance` 会触发 `restore_goal` 把节点切回
+            # 原节点，用最终值会让前置步的「通过」记到原节点上，前置节点永远攒不到「判过」，
+            # R66 修的假缺口就从侧门回来了。
+            node_id=state.node_id)
     state.missed_verifies = 0
 
     if verdict == "无法判断":
@@ -1389,11 +1417,19 @@ def persist(conn, state: TutorState, *, session_id: int, message_id: int | None 
             message_id=message_id,
             # 核查必须落到知识点上：M2/前置分支按 node_id 查「这个节点判过没有」。
             # 少了它，「判过没有」只能按学科统计——一次通过就把全科缺口永久抹掉。
-            node_id=state.node_id,
+            # F2：优先用**事件自己记的** node_id（判的那一刻在哪一步/哪个节点）。
+            # 同一批里 `advance → restore_goal` 已把 `state.node_id` 切回原节点，
+            # 用最终值会让前置步的「通过」记到原节点上。旧事件没有这个键 → 回落状态值。
+            node_id=event.get("node_id", state.node_id),
             grade=grade,
             grade_kind=grade_kind,
+            # ⚠️ `node_id` **不进 detail**：它已经有自己的列了，塞进来纯属重复，
+            # 而且会把 JSON 撑长约 12 字节——`reason` 的上限正好是 400 字（`_handle_verify`
+            # 的 `[:400]`），加进去之后最长那条的 JSON 从 495 变 513 字节，正好越过下面
+            # 的 `[:500]` 刀口：截断落在字符串中间 → `receipt.py` 的 `json.loads` 抛错 →
+            # 静默回落成 `{}`，学习记录里的「步骤：原因」整条消失（实测 400 字 reason）。
             detail=json.dumps(
-                {k: v for k, v in event.items() if k not in ("at",)},
+                {k: v for k, v in event.items() if k not in ("at", "node_id")},
                 ensure_ascii=False,
             )[:500],
             source="ai",

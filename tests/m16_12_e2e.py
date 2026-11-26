@@ -51,6 +51,10 @@ STEP1 = ("【当前板块】判型\n【本步目标】先判型再动手\n【请
 STEP2 = ("【当前板块】换元\n【本步目标】把 dx 换成 du\n【请执行】2. 令 u=x+1 再积\n"
          "【预期结果】只剩 u\n【请反馈】文字\n【合格标准】你能写出 du=dx\n")
 VERIFY_OK = "【核查结果】通过\n【原因】你确实看出是 0/0 了\n@@TUTOR action=verify verdict=通过 evidence=user"
+# F1 之后「往前跳一步」必须先有核查记录；这条只负责在夹具里**留一条**记录，
+# 判「不通过」是为了让相位留在 WAIT_FEEDBACK（判通过会进 VERIFY，plan 被相位门拒）。
+VERIFY_FAIL = ("【核查结果】不通过\n【原因】这一笔只为让夹具满足「有核查记录」\n"
+               "@@TUTOR action=verify verdict=不通过 evidence=user")
 
 
 def fresh(title: str) -> int:
@@ -128,6 +132,9 @@ harness.check("合格标准落库（计划受理锁）", s.steps[0].standard == 
               s.steps[0].standard)
 harness.check("正文剥掉标记",
               all("@@TUTOR" not in (m["content"] or "") for m in store.list_messages(conn, sid_a)), "")
+# F1：`plan step=2` 也是推进——第 1 步必须先有核查记录（这里记一条「不通过」）。
+# 否则本夹具会固化 F1 要禁掉的行为（零核查就往前跳）。
+turn(sid_a, "先看看我这样对不对", reply=VERIFY_FAIL)
 turn(sid_a, "我先把第二步也规划一下", reply=STEP2 + "@@TUTOR action=plan step=2")
 turn(sid_a, "还是从第一步开始", reply=STEP1 + "@@TUTOR action=plan step=1")
 s = state_of(sid_a)
@@ -249,6 +256,10 @@ harness.check("服务端的失败数是 3", info_c["fails"] == 3, str(info_c))
 print("⑤ 出口 5 · 夹具 D：回退到第 1 步后，第 2 步的旧「通过」不再计入")
 sid_d = fresh("夹具D")
 turn(sid_d, "开始", reply=STEP1 + "@@TUTOR action=plan step=1")
+# F1：第 1 步没核查就 `plan step=2` 会被拦（旧夹具正是这么写的）。
+# 先判过 + 推进到第 2 步再开第 2 步——这也是提示词「一次只给一步」的真实路径。
+turn(sid_d, "我代进去了，是 0/0", reply=VERIFY_OK)
+turn(sid_d, "那下一步呢", reply="@@TUTOR action=advance")
 turn(sid_d, "再加一步", reply=STEP2 + "@@TUTOR action=plan step=2")
 sd = state_of(sid_d)
 harness.check("到第 2 步", (sd.current, sd.total) == (1, 2), f"{sd.current}/{sd.total}")
@@ -611,6 +622,155 @@ harness.check("限制段写了流式会看到 @@TUTOR 闪过",
 harness.check("限制段写了状态块进 user 不进 system（GC27）",
               "不进 system" in README_LIMITS and "正文最前" in README_LIMITS
               and "GC27" in README_LIMITS, README_LIMITS[:200])
+
+
+print("⑮ 终审 F1–F4（跨任务装配缝：单任务审查看不见）")
+cfg = tutor.load_config(conn)[0]
+
+# F1：`plan` 也是推进。往前跳时，过去每一步都必须有「通过/不通过/无法判断」或「跳过」记录，
+# 否则模型用 `plan step=N` 就能跳过核查——这正是 GC26 要防的。
+st_f1, _ = tutor.apply_actions(tutor.TutorState(), [tutor.Action("plan", {"step": "1"})],
+                               text=STEP1, user_text="x", has_images=False, seq=1, cfg=cfg)
+st_f1b, n_f1b = tutor.apply_actions(st_f1, [tutor.Action("plan", {"step": "2"})],
+                                    text=STEP2, user_text="x", has_images=False, seq=2, cfg=cfg)
+harness.check("F1 第 1 步没核查 → 跳不过去", st_f1b.current == 0, str(st_f1b.current))
+harness.check("F1 提示写明要核查", any("还没核查" in x for x in n_f1b), str(n_f1b))
+# 被拦时**状态一点没动**：拦截必须发生在写步之前，否则会留下一个「幽灵新步」
+# （步数 +1、指针没动），下一轮的 `plan step=2` 就会顶到那个空步上。
+harness.check("F1 被拦时不留幽灵步（总步数没变）", st_f1b.total == st_f1.total,
+              f"{st_f1.total} → {st_f1b.total}")
+# 反方向一：判过就能跳。
+# ⚠️ 与 brief 的片段不同：brief 用「通过」，但 `verify 通过` 会把相位推到 VERIFY，
+#    而 `PHASE_ACTIONS["VERIFY"]` 不含 plan → 下一句 plan 会被**相位门**拒（实测
+#    notes=['相位 VERIFY 不接受动作 plan']），测到的根本不是 F1。改用「不通过」
+#    ——它同样是「有 verdict」，相位留在 WAIT_FEEDBACK，plan 才走得到 F1 的放行分支。
+st_f1v, _ = tutor.apply_actions(
+    st_f1, [tutor.Action("verify", {"verdict": "不通过", "evidence": "user"})],
+    text="【核查结果】不通过\n【原因】x", user_text="du=dx 写好了",
+    has_images=False, seq=2, cfg=cfg,
+)
+st_f1v2, n_f1v2 = tutor.apply_actions(st_f1v, [tutor.Action("plan", {"step": "2"})],
+                                      text=STEP2, user_text="x", has_images=False, seq=3, cfg=cfg)
+harness.check("F1 判过之后能跳", st_f1v2.current == 1, f"{st_f1v2.current} / {n_f1v2}")
+# 反方向二：跳过也能跳。
+st_f1s, _ = tutor.apply_actions(st_f1, [tutor.Action("skip", {"reason": "不会"})],
+                                text="", user_text="跳过", has_images=False, seq=2, cfg=cfg)
+st_f1s2, _ = tutor.apply_actions(st_f1s, [tutor.Action("plan", {"step": "2"})],
+                                 text=STEP2, user_text="x", has_images=False, seq=3, cfg=cfg)
+harness.check("F1 跳过之后能跳", st_f1s2.current == 1, str(st_f1s2.current))
+
+# F2：同一批 verify+advance 里 `restore_goal` 已把 node_id 切回原节点，
+# 而 `persist` 用最终状态写 evidence → 前置步的「通过」记到原节点上，
+# 前置节点永远攒不到「判过」（R66 修的假缺口从侧门回来）。
+node_orig = store.insert_node(conn, mid, "F2 原节点", slug="f2-orig", kind="leaf")
+node_pre = store.insert_node(conn, mid, "F2 前置", slug="f2-pre", kind="leaf")
+sid_f2 = fresh("F2")
+st_f2 = tutor.TutorState(phase="DIAGNOSE", node_id=node_orig, goal="学会换元")
+st_f2, _n_f2a = tutor.apply_actions(
+    st_f2, [tutor.Action("plan", {"step": "1", "goal": "学会换元"})],
+    text=STEP1, user_text="我想学换元", has_images=False, seq=1,
+    prereq={"id": node_pre, "title": "先补前置"}, cfg=cfg,
+)
+harness.check("F2 夹具前提：补前置期间节点已切走",
+              st_f2.node_id == node_pre and st_f2.original_node_id == node_orig,
+              f"{st_f2.node_id}/{st_f2.original_node_id}")
+st_f2b, _n_f2b = tutor.apply_actions(
+    st_f2,
+    [tutor.Action("verify", {"verdict": "通过", "evidence": "user"}),
+     tutor.Action("advance", {})],
+    text="【核查结果】通过\n【原因】du 换对了", user_text="du=dx 写出来了",
+    has_images=False, seq=2, cfg=cfg,
+)
+harness.check("F2 前置步真判过、同批 advance 到 COMPLETE",
+              (tutor.verdict_for(st_f2b, st_f2.step_key) or {}).get("verdict") == "通过"
+              and st_f2b.phase == "COMPLETE", f"{st_f2b.phase}")
+harness.check("F2 restore_goal 已把节点切回原节点", st_f2b.node_id == node_orig,
+              str(st_f2b.node_id))
+tutor.persist(conn, st_f2b, session_id=sid_f2)
+row_f2 = db.one(conn, "SELECT node_id FROM evidence WHERE session_id = ? AND kind = 'tutor_verify' "
+                      "ORDER BY id DESC LIMIT 1", (sid_f2,))
+harness.check("F2 evidence.node_id 记的是**判的那一刻**的节点（前置）",
+              row_f2 is not None and row_f2["node_id"] == node_pre, str(row_f2))
+# 反方向：旧事件（没有 node_id 键）回落状态值，向后兼容。
+st_old = tutor.TutorState(node_id=node_orig, events=[
+    {"kind": "verify", "step": "x#1", "verdict": "通过", "seq": 1}])
+tutor.persist(conn, st_old, session_id=sid_f2)
+row_old = db.one(conn, "SELECT node_id FROM evidence WHERE session_id = ? AND kind = 'tutor_verify' "
+                       "ORDER BY id DESC LIMIT 1", (sid_f2,))
+harness.check("F2 旧事件无 node_id → 回落状态值（向后兼容）",
+              row_old is not None and row_old["node_id"] == node_orig, str(row_old))
+# F2 的副作用边界：事件多了 node_id 键，**不许**把它塞进 `detail` 的 JSON。
+# `reason` 上限是 400 字，最长那条事件的 JSON 是 495 字节；再塞 node_id 变 513 →
+# 正好越过 `[:500]` 刀口 → 截断落在字符串中间 → `receipt.py` 的 `json.loads` 抛错
+# → 静默回落 `{}` → 学习记录里的「步骤：原因」整条消失（本轮实测出来的真实回归）。
+sid_f2c = fresh("F2 detail 边界")
+st_f2c = tutor.TutorState(phase="WAIT_FEEDBACK", node_id=node_orig, steps=[
+    tutor.Step(section="判型", action="a", standard="s")], current=0)
+st_f2c, _ = tutor.apply_actions(
+    st_f2c, [tutor.Action("verify", {"verdict": "不通过", "evidence": "user"})],
+    text="【核查结果】不通过\n【原因】" + "长" * 400, user_text="du=dx 写出来了",
+    has_images=False, seq=1, cfg=cfg,
+)
+tutor.persist(conn, st_f2c, session_id=sid_f2c)
+row_f2c = db.one(conn, "SELECT detail, node_id FROM evidence WHERE session_id = ? "
+                       "AND kind = 'tutor_verify' ORDER BY id DESC LIMIT 1", (sid_f2c,))
+try:
+    _detail_f2c = json.loads((row_f2c or {}).get("detail") or "{}")
+except Exception:  # noqa: BLE001  截断破损时**不许**让整套崩，要落成一条断言失败
+    _detail_f2c = {}
+harness.check("F2 最长 reason 的 detail 仍是合法 JSON（学习记录读得到）",
+              isinstance(_detail_f2c, dict) and _detail_f2c.get("step") == "判型#1",
+              str((row_f2c or {}).get("detail", ""))[-60:])
+# ⚠️ 这一条必须用**短 reason** 单独验：400 字那条的 `[:500]` 刀口落在 reason 中间，
+#    `node_id` 根本进不了截断后的字符串 → 拿它当探针是恒真的假断言（变异实测存活）。
+sid_f2d = fresh("F2 detail 短原因")
+st_f2d = tutor.TutorState(phase="WAIT_FEEDBACK", node_id=node_orig, steps=[
+    tutor.Step(section="判型", action="a", standard="s")], current=0)
+st_f2d, _ = tutor.apply_actions(
+    st_f2d, [tutor.Action("verify", {"verdict": "不通过", "evidence": "user"})],
+    text="【核查结果】不通过\n【原因】短原因", user_text="du=dx 写出来了",
+    has_images=False, seq=1, cfg=cfg,
+)
+tutor.persist(conn, st_f2d, session_id=sid_f2d)
+_detail_f2d = db.scalar(conn, "SELECT detail FROM evidence WHERE session_id = ? "
+                             "AND kind = 'tutor_verify' ORDER BY id DESC LIMIT 1", (sid_f2d,), "") or ""
+harness.check("F2 detail 里不重复存 node_id（它有自己的列）",
+              "node_id" not in _detail_f2d and "短原因" in _detail_f2d, _detail_f2d)
+harness.check("F2 同一行的 node_id 列照常有值",
+              row_f2c is not None and row_f2c["node_id"] == node_orig,
+              str((row_f2c or {}).get("node_id")))
+
+# F3：模型每轮重述同一个 goal 会让 `state.goal == original_goal`，
+# 于是 `restore_goal` 的「目标已恢复」守卫永假 → 补完前置不恢复。
+st_f3, _n_f3 = tutor.apply_actions(
+    st_f2, [tutor.Action("plan", {"step": "1", "goal": "学会换元"})],
+    text=STEP1, user_text="继续", has_images=False, seq=3, cfg=cfg,
+)
+harness.check("F3 模型重述原目标 → 不覆盖「补前置」目标",
+              st_f3.goal == "先把前置「先补前置」补上", str(st_f3.goal))
+st_f3new, _ = tutor.apply_actions(
+    st_f2, [tutor.Action("plan", {"step": "1", "goal": "换个学法"})],
+    text=STEP1, user_text="继续", has_images=False, seq=3, cfg=cfg,
+)
+harness.check("F3 目标真的变了 → 照常写入", st_f3new.goal == "换个学法", str(st_f3new.goal))
+st_f3b, _n_f3b = tutor.apply_actions(
+    st_f3,
+    [tutor.Action("verify", {"verdict": "通过", "evidence": "user"}), tutor.Action("advance", {})],
+    text="【核查结果】通过\n【原因】du 换对了", user_text="du=dx 写出来了",
+    has_images=False, seq=4, cfg=cfg,
+)
+# ⚠️ 这一条必须钉在 **`goal_restored` 事件**上，不能只比字符串：F3 的病灶正是
+#    「模型重述的原目标」与「恢复目标」是同一个字符串，`goal == 学会换元` 在
+#    **没恢复**（goal 被覆盖成它）时也成立——那是恒真的假断言（变异实测存活）。
+harness.check("F3 补完记了 goal_restored（守卫不再永假）",
+              any(e["kind"] == "goal_restored" for e in st_f3b.events),
+              str([e["kind"] for e in st_f3b.events]))
+harness.check("F3 补完自动恢复", st_f3b.goal == "学会换元", str(st_f3b.goal))
+harness.check("F3 original_goal 清空", st_f3b.original_goal is None, str(st_f3b.original_goal))
+harness.check("F3 节点也切回原节点", st_f3b.node_id == node_orig, str(st_f3b.node_id))
+
+# F4：R36 删过 NEVER_TRIM，`KEEP_ALWAYS` 又长回来了——同样从没被 render_state 读过。
+harness.check("F4 死常量 KEEP_ALWAYS 已删（R36 同型）", not hasattr(tutor, "KEEP_ALWAYS"))
 
 conn.close()
 sys.exit(harness.finish("m16_12_e2e"))

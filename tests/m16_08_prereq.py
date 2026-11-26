@@ -454,10 +454,17 @@ harness.check("meta 里的 goal 已是补前置",
               str((_meta_stream or {}).get("tutor", {}).get("goal")))
 
 print("⑪ stream 相位已 WAIT_FEEDBACK → 下一轮不再查前置（不会反复改目标）")
+# ⚠️ 终审 F1/F3 之后本段改了两处夹具（断言口径不变，反而钉得更死）：
+#   * 第二轮用 `plan step=1` 而不是 `step=2`：F1 规定「往前跳必须先有核查记录」，
+#     这里第 1 步还没判过 → step=2 会被拦，本轮根本走不到「会不会再改目标」这件事上。
+#   * `goal=学会第一换元法` 现在 == `original_goal` → F3 规定**不许写回**（写回会让
+#     `restore_goal` 的「目标已恢复」守卫永假）。旧断言 `goal == 学会第一换元法`
+#     恰恰固化了 F3 要修的那个 bug：模型每轮重述原目标就把「补前置」目标覆盖掉。
+#     真正要测的是「相位闸：没有**第二次** prereq 改写」——改成数 prereq 事件。
 harness.set_mock_response(
     settings, "chat",
     "【当前板块】换元\n【本步目标】凑微分\n【请执行】1. 换 u\n【合格标准】你能写出 du\n"
-    "@@TUTOR action=plan step=2 goal=学会第一换元法",
+    "@@TUTOR action=plan step=1 goal=学会第一换元法",
 )
 with client.stream(
     "POST", f"/api/chat/{_sid_stream}/stream", json={"text": "接着来", "extract": False}
@@ -465,8 +472,11 @@ with client.stream(
     for _line in _resp2.iter_lines():
         pass
 _state_stream2 = tutor.fold(conn, _sid_stream)
-harness.check("第二轮不再被改回补前置（相位闸）",
-              _state_stream2.goal == "学会第一换元法", str(_state_stream2.goal))
+harness.check("第二轮**没有**第二次 prereq 改写（相位闸：_prereq_for 回 None）",
+              sum(1 for e in _state_stream2.events if e["kind"] == "prereq") == 1,
+              str([e["kind"] for e in _state_stream2.events]))
+harness.check("第二轮目标仍是「补前置」（没被模型重述的原目标覆盖，F3）",
+              _state_stream2.goal == "先把前置「直接积分法」补上", str(_state_stream2.goal))
 harness.check("第二轮 original_goal 仍留着（补前置过程中）",
               _state_stream2.original_goal == "学会第一换元法", str(_state_stream2.original_goal))
 
