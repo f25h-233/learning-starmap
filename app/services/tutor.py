@@ -1379,6 +1379,84 @@ def render_state(state: TutorState, cfg: TutorConfig | None = None) -> str:
 
 _EVIDENCE_KIND = {"verify": "tutor_verify", "skip": "tutor_skip", "attempt": "tutor_attempt"}
 
+# detail 的字节上限。`receipt.py` 用 `json.loads` 读它，**截断落在 JSON 字符串中间
+# 就是一条静默丢数据的路**：解析抛错 → 回落 `{}` → 学习记录里「步骤：原因」整条消失。
+# 这个长度是给「先裁字段、再序列化」用的上限，不是给切片用的刀口。
+_DETAIL_LIMIT = 500
+
+
+def _event_detail(event: dict, limit: int = _DETAIL_LIMIT) -> str:
+    """把一条事件压成 `evidence.detail` 字符串。**输出永远是合法 JSON。**
+
+    ⚠️ **不能 `json.dumps(...)[:limit]`**。那是在已序列化的字符串上切，
+    切点落在某个值中间时 `json.loads` 必然抛 `JSONDecodeError`，而唯一的消费者
+    `receipt.py:114` 是 `except Exception → detail = {}` —— 不报错、不留痕，
+    学习记录里那条整段消失。这是「静默丢数据」，比任何 500 都难查。
+
+    **为什么只裁 `reason` 不够**（终审补的 F5）：`step` 是模型写的【当前板块】，
+    长度同样不受控。实测 `step` 写成 200 个汉字 = 600 字节，光它一个就超上限；
+    只裁 `reason` 的实现在 `reason` 用完的那一刻 `break`，照样超。
+    所以裁剪是**逐轮、砍当前贡献最大的那个字段**，直到放得下。
+
+    **裁剪量的取法是「只砍超出部分」**，不是「先无脑封顶到某个长度」：
+    一个字段本来没撑破预算就不该被动——比如 `step` 只有 4 个字而 `reason` 是 400 字，
+    这时候整条是 506 字节，只需要从 `reason` 砍掉 6 字节；把 `reason` 一刀封到
+    200 字节等于凭白丢掉一半内容，而学习记录里显示的就是它。
+
+    最终仍超限时（`limit` 小到连短标量都放不下）**返回合法 JSON 而不是继续强裁**：
+    唯一的硬不变式是「输出可被 `json.loads` 读回来」，长度是次要约束。
+    """
+    payload = {k: v for k, v in event.items() if k not in ("at", "node_id")}
+    # 只裁这两个自由文本字段。其余（kind/verdict/evidence/seq）是短标量与固定枚举，
+    # 裁了就改变语义——`verdict` 被截成「不通」会让收据把判过读成没过。
+    TRIM_FIELDS = ("reason", "step")
+
+    def dump() -> str:
+        return json.dumps(payload, ensure_ascii=False)
+
+    def size() -> int:
+        return len(dump().encode("utf-8"))
+
+    if size() <= limit:
+        return dump()          # 放得下就原样返回，一个字节都不动
+
+    while size() > limit:
+        candidates = [
+            (len(payload[key].encode("utf-8")), key)
+            for key in TRIM_FIELDS
+            if isinstance(payload.get(key), str) and payload[key]
+        ]
+        if not candidates:
+            break              # 只剩短标量，裁不动了（返回的仍是合法 JSON）
+        current_bytes, key = max(candidates)
+        excess = size() - limit
+        # 只砍「超出量」+ 8 字节余量（`json.dumps` 可能给引号/反斜杠加转义）。
+        # 下限取 0（`_truncate_bytes` 对 0 返回空串）。
+        target = max(0, current_bytes - excess - 8)
+        payload[key] = _truncate_bytes(payload[key], target)
+    return dump()
+
+
+def _truncate_bytes(text: str, limit: int) -> str:
+    """按 UTF-8 字节截断，**不切断多字节字符**。
+
+    直接 `text.encode()[:limit].decode()` 会在切断汉字时抛 `UnicodeDecodeError`
+    （`errors="ignore"` 版能吞掉，但把「正好边界上的半个字」变成静默改变长度）。
+    这里按字符退让，保证返回的是原字符串的前缀。
+    """
+    raw = text.encode("utf-8")
+    if len(raw) <= limit:
+        return text
+    out = []
+    used = 0
+    for char in text:
+        width = len(char.encode("utf-8"))
+        if used + width > limit:
+            break
+        out.append(char)
+        used += width
+    return "".join(out)
+
 
 def persist(conn, state: TutorState, *, session_id: int, message_id: int | None = None) -> int:
     """把 `events[persisted:]` 里该进 evidence 的写成行，返回写了几条。
@@ -1423,15 +1501,7 @@ def persist(conn, state: TutorState, *, session_id: int, message_id: int | None 
             node_id=event.get("node_id", state.node_id),
             grade=grade,
             grade_kind=grade_kind,
-            # ⚠️ `node_id` **不进 detail**：它已经有自己的列了，塞进来纯属重复，
-            # 而且会把 JSON 撑长约 12 字节——`reason` 的上限正好是 400 字（`_handle_verify`
-            # 的 `[:400]`），加进去之后最长那条的 JSON 从 495 变 513 字节，正好越过下面
-            # 的 `[:500]` 刀口：截断落在字符串中间 → `receipt.py` 的 `json.loads` 抛错 →
-            # 静默回落成 `{}`，学习记录里的「步骤：原因」整条消失（实测 400 字 reason）。
-            detail=json.dumps(
-                {k: v for k, v in event.items() if k not in ("at", "node_id")},
-                ensure_ascii=False,
-            )[:500],
+            detail=_event_detail(event),
             source="ai",
         )
         state.persisted = index   # 这一条真的写进去了，水位才越过它

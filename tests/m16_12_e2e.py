@@ -772,5 +772,113 @@ harness.check("F3 节点也切回原节点", st_f3b.node_id == node_orig, str(st
 # F4：R36 删过 NEVER_TRIM，`KEEP_ALWAYS` 又长回来了——同样从没被 render_state 读过。
 harness.check("F4 死常量 KEEP_ALWAYS 已删（R36 同型）", not hasattr(tutor, "KEEP_ALWAYS"))
 
+print("F5 detail 截断不许产生非法 JSON（板块名 + reason 双长）")
+# `receipt.py:114` 是 `json.loads(detail)` + `except Exception → {}`：解析失败**不报错、
+# 不留痕**，学习记录里那条「步骤：原因」整段消失。旧实现 `json.dumps(...)[:500]`
+# 在已序列化的字符串上切，切点落在某个值中间时必然破损。
+# 触发条件不是理论值：`step` 来自模型写的【当前板块】、长度不受控，
+# 板块名 13 个字（「第二换元积分法的典型例题」）就够越界。
+
+
+def _detail_check(label: str, event: dict, *, expect_verdict: str | None = None) -> None:
+    """一条夹具的四个不变式，**不允许抛出去打断后面几十条断言**。"""
+    try:
+        text = tutor._event_detail(event)
+        parsed = json.loads(text)
+        size = len(text.encode("utf-8"))
+        harness.check(f"{label}：是合法 JSON", isinstance(parsed, dict), text[:80])
+        harness.check(f"{label}：不超过 500 字节", size <= 500, str(size))
+        if expect_verdict is not None:
+            harness.check(f"{label}：保留了 verdict", parsed.get("verdict") == expect_verdict,
+                          str(parsed.get("verdict")))
+    except Exception as exc:  # noqa: BLE001  破损要落成 FAIL，不能是 CRASH
+        for suffix in ("：是合法 JSON", "：不超过 500 字节"):
+            harness.check(f"{label}{suffix}", False, f"{type(exc).__name__}: {exc}")
+        if expect_verdict is not None:
+            harness.check(f"{label}：保留了 verdict", False, f"{type(exc).__name__}: {exc}")
+
+
+# ① controller 的原用例
+_detail_check("F5 原用例",
+              {"kind": "verify", "step": "很长很长很长的板块名称" * 3, "verdict": "不通过",
+               "evidence": "user", "reason": "x" * 400, "seq": 999999, "node_id": 12345},
+              expect_verdict="不通过")
+# ② 最短能越界的板块名（13 个字）——这是「不是理论风险」的那条线
+_detail_check("F5 13 字板块名",
+              {"kind": "verify", "step": "第二换元积分法的典型例题", "verdict": "不通过",
+               "evidence": "user", "reason": "x" * 400, "seq": 999999},
+              expect_verdict="不通过")
+# ③ **brief 的片段会在这里失败**：只裁 reason、step 封顶 200 个字符 = 600 字节，
+#    reason 一空，while 第一轮就 break，最终仍 >500。所以必须有这一条。
+_detail_check("F5 200 汉字板块名 + 空 reason",
+              {"kind": "verify", "step": "板" * 200, "verdict": "不通过",
+               "evidence": "user", "reason": "", "seq": 1},
+              expect_verdict="不通过")
+# ④ 双长：两个字段都撑破预算，必须轮转着砍（只砍一个砍不完）
+_detail_check("F5 双长（step 200 汉字 + reason 400）",
+              {"kind": "verify", "step": "板" * 200, "verdict": "不通过",
+               "evidence": "user", "reason": "x" * 400, "seq": 1},
+              expect_verdict="不通过")
+# ⑤ 多字节字符不许被切一半（按字节截断切到汉字中间会抛 UnicodeDecodeError）
+_detail_check("F5 emoji 板块名", {"kind": "verify", "step": "🎯" * 100, "verdict": "通过",
+                                  "evidence": "user", "reason": "👍" * 200, "seq": 1},
+              expect_verdict="通过")
+
+# 反方向一：正常事件**一个字节都不动**（不是「裁完还在」那种空断言）
+_normal = {"kind": "verify", "step": "换元#1", "verdict": "通过", "reason": "对", "seq": 1}
+_normal_text = tutor._event_detail(_normal)
+harness.check("F5 正常事件完整保留（reason 原样）",
+              json.loads(_normal_text).get("reason") == "对", _normal_text)
+harness.check("F5 正常事件逐字节等于旧实现",
+              _normal_text == json.dumps(
+                  {k: v for k, v in _normal.items() if k not in ("at", "node_id")},
+                  ensure_ascii=False),
+              _normal_text)
+harness.check("F5 正常事件不超限", len(_normal_text.encode("utf-8")) <= 500,
+              str(len(_normal_text.encode("utf-8"))))
+# 反方向二：**只勉强越界**的事件只砍超出量，不要一刀封顶（向后兼容）
+# 修复前 400 字 reason 的那条是 506 字节、完整存下来的（旧 `[:500]` 按**字符**切，
+# 496 字符切不到）。新实现若把它一刀封到 200 字，学习记录里显示的内容会凭空变短。
+_tight = {"kind": "verify", "step": "判型#1", "verdict": "不通过", "evidence": "user",
+          "reason": "x" * 400, "seq": 5}
+_tight_text = tutor._event_detail(_tight)
+_tight_reason = json.loads(_tight_text).get("reason", "")
+harness.check("F5 勉强越界只砍超出量（reason 远多于 200 字）", len(_tight_reason) > 300,
+              str(len(_tight_reason)))
+harness.check("F5 勉强越界后仍守 500", len(_tight_text.encode("utf-8")) <= 500,
+              str(len(_tight_text.encode("utf-8"))))
+# 反方向三：短事件不许被「优化」成别的形状（kind/verdict/evidence/seq 全保留）
+harness.check("F5 短标量一个不丢",
+              all(json.loads(_normal_text).get(k) == v
+                  for k, v in (("kind", "verify"), ("verdict", "通过"), ("seq", 1))),
+              _normal_text)
+
+# 走真产品路径：长板块名经 `persist` 落库，收据侧真的读得回来
+sid_f5 = fresh("F5 长板块名")
+st_f5 = tutor.TutorState(phase="WAIT_FEEDBACK", node_id=None, steps=[
+    tutor.Step(section="第二换元积分法的典型例题", action="a", standard="s")], current=0)
+st_f5, _ = tutor.apply_actions(
+    st_f5, [tutor.Action("verify", {"verdict": "不通过", "evidence": "user"})],
+    text="【核查结果】不通过\n【原因】" + "长" * 400, user_text="du=dx 写出来了",
+    has_images=False, seq=1, cfg=cfg,
+)
+tutor.persist(conn, st_f5, session_id=sid_f5)
+_row_f5 = db.one(conn, "SELECT detail FROM evidence WHERE session_id = ? AND kind = 'tutor_verify' "
+                       "ORDER BY id DESC LIMIT 1", (sid_f5,))
+try:
+    _det_f5 = json.loads((_row_f5 or {}).get("detail") or "{}")
+except Exception as exc:  # noqa: BLE001
+    _det_f5 = {}
+    harness.check("F5 产品路径：长板块名落库后仍是合法 JSON", False,
+                  f"{type(exc).__name__}: {exc}")
+else:
+    harness.check("F5 产品路径：长板块名落库后仍是合法 JSON", isinstance(_det_f5, dict), "")
+harness.check("F5 产品路径：receipt 要读的 step 还在",
+              isinstance(_det_f5, dict) and str(_det_f5.get("step", "")).startswith("第二换元积分法"),
+              str((_det_f5 or {}).get("step", ""))[:60])
+harness.check("F5 产品路径：receipt 要读的 reason 还在",
+              isinstance(_det_f5, dict) and len(str(_det_f5.get("reason", ""))) > 0,
+              str(len(str((_det_f5 or {}).get("reason", "")))))
+
 conn.close()
 sys.exit(harness.finish("m16_12_e2e"))
