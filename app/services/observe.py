@@ -156,6 +156,17 @@ def summary(conn, subject_id: int | None = None) -> dict:
     #（对标项目的教训：任何计数如果依赖模型主动调用，真实使用中会静默永不触发）。
     # 「放行」也是一次闸门使用：这个数回答的是「闸门有没有在跑」，不是「拦了几个」。
     gate_uses = int(scalar(conn, "SELECT COUNT(*) FROM gate_log WHERE 1 = 1" + ev_clause, ev_params, 0))
+    # 闸门分档：**`gate_uses` 的语义不变**（全部行 = 判断过的次数），
+    # 新增两键回答「拦了几次」「其中多少次点了看卡」。
+    gate_blocks = int(scalar(
+        conn, "SELECT COUNT(*) FROM gate_log WHERE decision = 'block' AND 1 = 1" + ev_clause,
+        ev_params, 0))
+    gate_opens = int(scalar(
+        conn, "SELECT COUNT(*) FROM evidence WHERE kind = 'gate_open' AND 1 = 1" + ev_clause,
+        ev_params, 0))
+    # ⚠️ 这个比值只能当**上界**看，不能当准确率：点「直接看卡」不等于误伤
+    #（用户可能就是想看，或者手滑）。真判据在 M3 的测验数据。
+    gate_open_rate = (gate_opens / gate_blocks) if gate_blocks else None
     tutor_verifies = int(
         scalar(conn, "SELECT COUNT(*) FROM evidence WHERE kind = 'tutor_verify' AND 1 = 1" + ev_clause,
                ev_params, 0)
@@ -186,6 +197,10 @@ def summary(conn, subject_id: int | None = None) -> dict:
         "digest_open_rate": digest_open_rate,
         "digest_pct": f"{round(digest_open_rate * 100)}%" if digest_open_rate is not None else "—",
         "gate_uses": gate_uses,
+        "gate_blocks": gate_blocks,
+        "gate_opens": gate_opens,
+        "gate_open_pct": (f"{round(gate_open_rate * 100)}%"
+                          if gate_open_rate is not None else "—"),
         "tutor_verifies": tutor_verifies,
         "tutor_verdicts": tutor_verdicts,
     }

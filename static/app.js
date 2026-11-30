@@ -733,6 +733,33 @@ async function tutorEscape(sessionId2, action) {
   }
 }
 
+// ── 配置非法值（GC28）──────────────────────────────────
+// `main.py` 早就在 `/api/config/gate` 与 `/api/chat/{sid}/tutor` 里返回了
+// `invalid_keys`，但前端没人读（M1.6 遗留的洞）。改错了配置页面上看不出任何
+// 异常，调阈值就等于盲调。两个接口都查，合并成一条提示。
+async function refreshConfigWarnings(sessionId) {
+  const bad = [];
+  try {
+    const res = await fetch('/api/config/gate');
+    if (res.ok) {
+      const data = await res.json();
+      bad.push(...(data.invalid_keys || []));
+    }
+  } catch (err) { /* 不影响聊天 */ }
+  if (sessionId) {
+    try {
+      const res = await fetch('/api/chat/' + sessionId + '/tutor');
+      if (res.ok) {
+        const data = await res.json();
+        bad.push(...(data.invalid_keys || []));
+      }
+    } catch (err) { /* 不影响聊天 */ }
+  }
+  if (bad.length) {
+    setHint('配置有非法值，已回落默认：' + bad.join('、'), true);
+  }
+}
+
 function bindTutorEscape(sessionId2) {
   const box = document.getElementById('tutor-escape');
   if (!box) return;
@@ -740,6 +767,7 @@ function bindTutorEscape(sessionId2) {
     btn.addEventListener('click', () => tutorEscape(sessionId2, btn.dataset.escape));
   }
   refreshTutorEscape(sessionId2);
+  refreshConfigWarnings(sessionId2);
 }
 
 // ── 本场线索 ──────────────────────────────────────────
