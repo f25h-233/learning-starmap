@@ -25,6 +25,7 @@ from typing import Any, Iterator
 from .. import prompts, store
 from ..config import Settings
 from ..llm import complete, stream as llm_stream
+from . import gate as gate_svc
 from . import indexer, tutor
 
 MAX_HISTORY_MESSAGES = 24
@@ -232,6 +233,12 @@ def _auto_title(conn, session_id: int, text: str) -> None:
         conn.commit()
 
 
+def _gate_enabled(conn) -> bool:
+    """闸门开关。与 tutor 的引导开关**互相独立** —— 闸门是「这个问题我们有
+    卡」，和「要不要一步步引导」是两件事。"""
+    return (store.get_config(conn, "gate_enabled", "1") or "1").strip() not in ("0", "false", "off")
+
+
 def send_turn(
     conn,
     settings: Settings,
@@ -257,6 +264,52 @@ def send_turn(
     #   所以这个 bug 是**潜在**的，不是存量数据污染。
     llm_parts, stored_parts = _image_parts(image_paths or [], settings)
 
+    # ── 闸门（M2）──────────────────────────────────────────────────────
+    # 与 `stream_turn` 同一顺序：`decide()` 必须在 `tutor.note_user_turn()`
+    # **之前**（它就在下面几行），命中时状态机一个字段都不改。
+    gate_decision = None
+    if _gate_enabled(conn):
+        gate_decision = gate_svc.decide(
+            conn, session_id, text, has_images=bool(llm_parts)
+        )
+
+    if gate_decision is not None and gate_decision.matched:
+        user_message = store.add_message(
+            conn, session_id, "user", text, parts=stored_parts or None
+        )
+        indexer.index_message(conn, settings, user_message)
+        _auto_title(conn, session_id, text or "（图片）")
+        log_id = gate_svc.record(
+            conn, gate_decision,
+            session_id=session_id, message_id=int(user_message["id"]),
+        )
+        rendered = gate_svc.render(gate_decision)
+        assistant = store.add_message(
+            conn, session_id, "assistant", rendered["text"],
+            model=None,          # GC40：没调模型，写 model 会渲染成「gate · 0s」
+            meta={"gate": {
+                "log_id": log_id,
+                "node_id": gate_decision.node_id,
+                "node_title": gate_decision.node_title,
+                "card_id": int(gate_decision.cards[0]["id"]) if gate_decision.cards else None,
+                "score": gate_decision.score,
+                "strictness": gate_decision.strictness,
+            }},
+        )
+        return {
+            "message": assistant,
+            "model": None,
+            "latency_ms": 0,
+            "tutor": {},
+            "gate": True,
+            "log_id": log_id,
+            "node_title": gate_decision.node_title,
+            "hint": rendered["hint"],
+            "signal": rendered["signal"],
+            "signal_label": rendered["signal_label"],
+            "card_id": int(gate_decision.cards[0]["id"]) if gate_decision.cards else None,
+        }
+
     # 状态块必须在**用户消息落库之前**算好：`note_user_turn` 要把这句话计入
     # 失败 / 认领上一轮的零信息，而 `build_messages` 读到的是已落库的历史。
     cfg, _errors = tutor.load_config(conn)
@@ -276,6 +329,12 @@ def send_turn(
     )
     indexer.index_message(conn, settings, user_message)
     _auto_title(conn, session_id, text or "（图片）")
+    # GC41：放行也写一行 gate_log（与 `stream_turn` 一致）。
+    if gate_decision is not None:
+        gate_svc.record(
+            conn, gate_decision, session_id=session_id,
+            message_id=int(user_message["id"]),
+        )
 
     messages = build_messages(
         conn, settings, session_id, text, state_block=state_block, image_parts=llm_parts or None
@@ -461,6 +520,66 @@ def stream_turn(
         raise ValueError(f"会话不存在：{session_id}")
 
     llm_parts, stored_parts = _image_parts(image_paths or [], settings)
+
+    # ── 闸门（M2）──────────────────────────────────────────────────────
+    # **必须在下方 `tutor.note_user_turn()` 之前判。** 命中时整轮结束，状态机
+    # 一个字段都不改；否则用户问「罗尔定理是啥来着」会被 `is_no_info` 记成
+    # 一次零信息失败——那是不对的，他明明提出了一个具体问题。
+    #
+    # `decide()` 只读、`record()` 才写：前者要赶在落库之前，后者要等 user
+    # 消息拿到 id。这两个动作分家就是为了同时满足两条时间线。
+    gate_decision = None
+    if _gate_enabled(conn):
+        gate_decision = gate_svc.decide(
+            conn, session_id, text, has_images=bool(llm_parts)
+        )
+
+    if gate_decision is not None and gate_decision.matched:
+        user_message = store.add_message(
+            conn, session_id, "user", text, parts=stored_parts or None
+        )
+        indexer.index_message(conn, settings, user_message)
+        _auto_title(conn, session_id, text or "（图片）")
+        yield {"type": "user", "message_id": int(user_message["id"])}
+
+        log_id = gate_svc.record(
+            conn, gate_decision,
+            session_id=session_id, message_id=int(user_message["id"]),
+        )
+        rendered = gate_svc.render(gate_decision)
+        assistant = store.add_message(
+            conn, session_id, "assistant", rendered["text"],
+            model=None,          # GC40：没调模型，写 model 会渲染成「gate · 0s」
+            meta={"gate": {
+                "log_id": log_id,
+                "node_id": gate_decision.node_id,
+                "node_title": gate_decision.node_title,
+                "card_id": int(gate_decision.cards[0]["id"]) if gate_decision.cards else None,
+                "score": gate_decision.score,
+                "strictness": gate_decision.strictness,
+            }},
+        )
+        # GC40：闸门消息**不进索引** —— 它是模板文案，没有检索价值，
+        # 索引它只会让搜「罗尔定理」时冒出一堆「你问的是罗尔定理这块」。
+        yield {
+            "type": "gate",
+            "log_id": log_id,
+            "node_title": gate_decision.node_title,
+            "hint": rendered["hint"],
+            "signal": rendered["signal"],
+            "signal_label": rendered["signal_label"],
+            "card_id": int(gate_decision.cards[0]["id"]) if gate_decision.cards else None,
+        }
+        yield {
+            "type": "done",
+            "message_id": int(assistant["id"]),
+            "model": None,
+            "elapsed_ms": 0,
+            "tutor": {},
+            "gate": True,
+        }
+        return
+
     # 同 `send_turn`：状态块必须在 user 消息落库**之前**算好。
     cfg, _errors = tutor.load_config(conn)
     if cfg.enabled:
@@ -475,6 +594,13 @@ def stream_turn(
     user_message = store.add_message(conn, session_id, "user", text, parts=stored_parts or None)
     indexer.index_message(conn, settings, user_message)
     _auto_title(conn, session_id, text or "（图片）")
+    # GC41：放行也写一行 gate_log —— 只记拦截会让校准脚本把「放行」误算成
+    # 「没跑」，也会让 observe.gate_uses 退化成「拦了几次」。
+    if gate_decision is not None:
+        gate_svc.record(
+            conn, gate_decision, session_id=session_id,
+            message_id=int(user_message["id"]),
+        )
     yield {"type": "user", "message_id": int(user_message["id"])}
 
     messages = build_messages(
