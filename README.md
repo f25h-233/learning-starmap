@@ -270,8 +270,11 @@ WAIT_FEEDBACK → VERIFY → NEXT_STEP → COMPLETE，另有 DEGRADED / PAUSED�
 
 **为什么没拦，查得到**：`gate_log` **每一轮都写一行**（含放行），`reason` 是封闭枚举——
 `no_question`（不是提问）/ `no_node_hit`（话题不在树里）/ `low_information`（有重叠但全是泛词）/
-`low_cover`（命中不够多）/ `ambiguous`（两个节点分太近）/ `node_no_strong_card`（节点对了但没好卡）/
-`cooldown`（上一轮刚拦过）/ `has_image`（带图）/ `blocked`。调参方向各不相同，别把它们混成一个「没命中」。
+`low_cover`（命中了有信息量的词，但覆盖率没到）/ `ambiguous`（两个节点分太近）/
+`node_no_strong_card`（节点对了但没好卡）/ `no_nodes`（这个学科还没有叶子节点）/
+`no_session`（会话或学科不存在）/ `cooldown`（上一轮刚拦过）/ `has_image`（带图）/
+`blocked`。调参方向各不相同，别把它们混成一个「没命中」——
+尤其 `low_information` 该调 **IDF 门槛**，`low_cover` 该调**节点覆盖率**，方向相反。
 
 **档位**：`GET/POST /api/config/gate`，`loose`（0.40 / IDF 1.5）/ `medium`（0.50 / 2.0，默认）/ `tight`（0.65 / 2.5）。
 写错的档位名会在 `invalid_keys` 里列出来，不静默回落。
