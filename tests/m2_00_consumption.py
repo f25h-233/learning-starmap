@@ -114,8 +114,11 @@ harness.check("卡库 draft 不再用 warn", "chip warn" not in cards_html)
 harness.check("卡库显示短句柄", "辅助函数先验端点" in cards_html)
 
 print("⑤ 迁移版本")
+# 版本号跟着仓库里的迁移走：本套件验的是「迁移全跑完了」，不是「永远停在 9」。
+# 写死数字会让每加一个迁移就莫名变红（0010 实测）。
 version_max = db.scalar(conn, "SELECT MAX(version) FROM schema_version", (), 0)
-harness.check("schema_version 到 9", version_max == 9, str(version_max))
+latest = max(int(p.name.split("_", 1)[0]) for p in (Path(__file__).resolve().parent.parent / "app" / "migrations").glob("*.sql"))
+harness.check("schema_version 到最新", version_max == latest, str(version_max))
 
 conn.close()
 

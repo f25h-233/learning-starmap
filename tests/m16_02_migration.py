@@ -37,10 +37,11 @@ store.ensure_subject(conn, "math", "高等数学")
 print("① 0009 跑过了，且只跑一次")
 harness.check("0009_tutor.sql 在已执行列表里", "0009_tutor.sql" in ran, str(ran))
 harness.check("再跑一次不重复执行", db.migrate(conn) == [], str(db.migrate(conn)))
-harness.check(
-    "schema_version 到 9",
-    db.scalar(conn, "SELECT MAX(version) FROM schema_version", (), 0) == 9,
-)
+# 版本号跟着仓库里的迁移走：本套件验的是 0009 跑过了且不重复执行，不是「永远停在 9」。
+# 写死数字会让每加一个迁移就莫名变红（0010 实测）。
+version_max = db.scalar(conn, "SELECT MAX(version) FROM schema_version", (), 0)
+latest = max(int(p.name.split("_", 1)[0]) for p in (Path(__file__).resolve().parent.parent / "app" / "migrations").glob("*.sql"))
+harness.check("schema_version 到最新", version_max == latest, str(version_max))
 
 print("② gate_log 两列")
 cols = {row["name"] for row in conn.execute("PRAGMA table_info(gate_log)")}
