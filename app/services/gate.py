@@ -461,3 +461,75 @@ def _eligible_cards(conn, node_id: int, text: str, index: _Index,
     out.sort(key=lambda c: (c["priority"], -float(c.get("trigger_score") or 0),
                             -(float(c.get("value_score") or 0))))
     return out
+
+
+# ── 三段交互的文案（全部确定性，不经过模型） ──────────────────────────
+
+#: 「先试一步」的提示。**只按 signal 分档，绝不用卡片正文生成** ——
+#: 用 card.action 拼提示等于泄露答案（spec 出口标准 1：响应里出现
+#: 「先试一步」而不是卡内容）。
+_HINTS = {
+    "error_corrected": "你上次是在这一步出错的，先想想当时错在哪。",
+    "stuck_then_solved": "你上次在这卡住过，先想想当时是怎么绕过去的。",
+}
+_DEFAULT_HINT = "先说个大概，想不起来也没关系。"
+
+
+def render(decision: Decision) -> dict:
+    """第 1 态的文案 + 要显示的两个按钮。**不包含任何卡片正文。**
+
+    返回结构给前端用，不要在这里拼 HTML —— 前端是纯 DOM 构造
+    （`app.js` 顶部注释：不碰 innerHTML）。
+    """
+    if not decision.matched or not decision.cards:
+        return {"text": "", "hint": "", "cards": []}
+    top = decision.cards[0]
+    signal = str(top.get("signal") or "")
+    hint = _HINTS.get(signal, _DEFAULT_HINT)
+    title = decision.node_title or "这个知识点"
+    text = f"你问的是「{title}」这块。\n\n先别急着看 —— {hint}"
+    return {
+        "text": text,
+        "hint": hint,
+        "signal": signal,
+        "signal_label": SIGNAL_LABEL.get(signal, ""),
+        "cards": [
+            {
+                "id": int(card["id"]),
+                "title": card.get("title") or "",
+                "short_title": card.get("short_title") or "",
+                "signal": card.get("signal") or "",
+            }
+            for card in decision.cards
+        ],
+    }
+
+
+def render_card(card: dict) -> dict:
+    """第 2 态的卡片正文。**这里才是唯一允许输出正文的地方。**
+
+    跳转指向「旧会话的那一轮」，不是卡片详情页（设计 §9：元知识优先，
+    会话第二）。`card.session_id` / `card.message_id` 是溯源字段；
+    缺失时退回 `/card/<id>`。
+    """
+    session_id = card.get("session_id")
+    message_id = card.get("message_id")
+    if session_id and message_id:
+        jump = f"/chat?session_id={int(session_id)}&msg={int(message_id)}"
+        jump_label = "回到当时那一轮"
+    else:
+        jump = f"/card/{int(card['id'])}"
+        jump_label = "打开这张卡"
+    return {
+        "id": int(card["id"]),
+        "title": card.get("title") or "",
+        "short_title": card.get("short_title") or "",
+        "signal": card.get("signal") or "",
+        "signal_label": SIGNAL_LABEL.get(str(card.get("signal") or ""), ""),
+        "trigger": card.get("trigger_text") or "",
+        "action": card.get("action") or "",
+        "product": card.get("product") or "",
+        "failure": card.get("failure") or "",
+        "jump": jump,
+        "jump_label": jump_label,
+    }
