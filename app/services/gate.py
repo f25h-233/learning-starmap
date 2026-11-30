@@ -533,3 +533,136 @@ def render_card(card: dict) -> dict:
         "jump": jump,
         "jump_label": jump_label,
     }
+
+
+# ── 落库（GC41：每一轮都写，含放行） ──────────────────────────────────
+#
+# ⚠️ 用 `store.insert` / `store.utcnow`，**不要** `from ..db import insert`：
+#    `store.py` 顶部已经 `from .db import insert, one, rows, scalar, utcnow, ...`
+#    重导出过，gate.py 走 store 这一层就少一条绕过数据访问层的路径。
+
+
+def record(conn, decision: Decision, *, session_id: int,
+           message_id: int | None = None, phase: str | None = None) -> int:
+    """写一行 gate_log。**每一轮都写**，放行也写。
+
+    只记拦截会让校准脚本把「放行」误算成「没跑」，也会让 observe.gate_uses
+    退化成「拦了几次」——而它的语义是「闸门有没有在跑」。
+
+    `matched_card_ids` 存**全部**命中的卡（不是只有 top1）：事后复盘要能看到
+    「当时还有哪些卡匹配上了」。
+    """
+    payload = json.dumps([int(c["id"]) for c in decision.cards], ensure_ascii=False)
+    with conn:
+        return store.insert(
+            conn,
+            "gate_log",
+            {
+                "session_id": session_id,
+                "message_id": message_id,
+                "problem_id": None,
+                "matched_card_ids": payload,
+                "decision": "block" if decision.matched else "pass",
+                "score": decision.score,
+                "reason": decision.reason,
+                "threshold": decision.node_cover,
+                "strictness": decision.strictness,
+                "phase": phase,
+                "created_at": store.utcnow(),
+            },
+        )
+
+
+def card_for(conn, gate_log_id: int) -> dict | None:
+    """按 gate_log 取**拦截那一刻**选定的那张卡。
+
+    不在点击时重算匹配 —— 用户点「直接看卡」时没有输入文本，重算必然为空。
+    卡片身份在拦截时就定死在 matched_card_ids 里（排序后的第一张）。
+    """
+    row = store.one(conn, "SELECT * FROM gate_log WHERE id = ?", (gate_log_id,))
+    if row is None:
+        return None
+    try:
+        ids = json.loads(row.get("matched_card_ids") or "[]")
+    except Exception:
+        return None
+    if not ids:
+        return None
+    card = store.get_card(conn, int(ids[0]))
+    if card is None or str(card.get("status")) != "active":
+        return None
+    return card
+
+
+def _node_for_card(conn, card: dict) -> int | None:
+    """卡片的主节点。evidence.node_id 靠它派生，不给 gate_log 加列。"""
+    nodes = store.card_nodes(conn, int(card["id"]))
+    for node in nodes:
+        if str(node.get("role")) == "primary":
+            return int(node["id"])
+    return int(nodes[0]["id"]) if nodes else None
+
+
+def _existing_evidence(conn, kind: str, session_id: int, message_id: int | None) -> int | None:
+    row = store.one(
+        conn,
+        "SELECT id FROM evidence WHERE kind = ? AND session_id = ? "
+        "  AND COALESCE(message_id, -1) = COALESCE(?, -1) LIMIT 1",
+        (kind, session_id, message_id),
+    )
+    return int(row["id"]) if row else None
+
+
+def apply_attempt(conn, gate_log_id: int, *, session_id: int) -> dict:
+    """用户点「我想出来了」。写 gate_attempt(grade=1)，**幂等**（GC39）。
+
+    M2 只写不读：FSRS 在 M4 才接，S 不会变、卡的亮度不会变。M2 兑现的
+    只是「记账」这一半（spec §7 使用证据那一侧要靠真实使用累积）。
+    """
+    row = store.one(conn, "SELECT * FROM gate_log WHERE id = ?", (gate_log_id,))
+    if row is None:
+        raise ValueError(f"闸门记录不存在：{gate_log_id}")
+    existing = _existing_evidence(conn, "gate_attempt", session_id, row.get("message_id"))
+    if existing is not None:
+        return {"ok": True, "already": True, "evidence_id": existing}
+    card = card_for(conn, gate_log_id)
+    evidence_id = store.add_evidence(
+        conn, "gate_attempt",
+        card_id=int(card["id"]) if card else None,
+        node_id=_node_for_card(conn, card) if card else None,
+        session_id=session_id,
+        message_id=row.get("message_id"),
+        grade=1.0,
+        grade_kind="binary",
+        detail=f"gate_log={gate_log_id}",
+        source="user",          # 用户按钮点的，不是模型判的
+    )
+    return {"ok": True, "already": False, "evidence_id": evidence_id}
+
+
+def apply_open(conn, gate_log_id: int, *, session_id: int) -> dict | None:
+    """用户点「直接看卡」。写 gate_open(grade=NULL)，**幂等**（GC39）。
+
+    grade 必须是 NULL 不是 0（GC7 / D2）：写成 0 会让 FSRS 把「点开看了一
+    眼」当成「没想起来」，直接污染 M4 的衰减模型。
+    """
+    row = store.one(conn, "SELECT * FROM gate_log WHERE id = ?", (gate_log_id,))
+    if row is None:
+        raise ValueError(f"闸门记录不存在：{gate_log_id}")
+    card = card_for(conn, gate_log_id)
+    if card is None:
+        return None
+    existing = _existing_evidence(conn, "gate_open", session_id, row.get("message_id"))
+    if existing is None:
+        store.add_evidence(
+            conn, "gate_open",
+            card_id=int(card["id"]),
+            node_id=_node_for_card(conn, card),
+            session_id=session_id,
+            message_id=row.get("message_id"),
+            grade=None,             # GC7：接触 ≠ 提取
+            grade_kind="none",
+            detail=f"gate_log={gate_log_id}",
+            source="user",
+        )
+    return card
