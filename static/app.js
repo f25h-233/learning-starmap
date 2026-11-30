@@ -542,6 +542,8 @@ function bindComposer(sessionId) {
       ui = appendAssistantSkeleton();
       let finished = false;
       let errMessage = '';
+      // 闸门那一轮模型没回答：done.gate 为 true 时跳过抽卡（M2-5）。
+      let lastGate = false;
 
       const settle = () => {
         if (ui.pending) {
@@ -568,9 +570,33 @@ function bindComposer(sessionId) {
           scrollDown(false);
         } else if (evt.type === 'user' && evt.message_id) {
           userArticle.dataset.messageId = evt.message_id;
+        } else if (evt.type === 'gate') {
+          // 闸门：服务端直出文案 + 两个按钮，这一轮没调模型。
+          // **必须 settle()** —— 否则「思考中…」会一直转到 done 才消失。
+          settle();
+          if (ui.body.dataset.streaming === '1') {
+            ui.body.dataset.streaming = '0';
+            ui.body.textContent = '';
+          }
+          ui.body.textContent = '你问的是「' + (evt.node_title || '这个知识点') + '」这块。\n\n先别急着看 —— ' + (evt.hint || '');
+          const actions = document.createElement('div');
+          actions.className = 'gate-actions';
+          actions.dataset.gateLog = String(evt.log_id || '');
+          const attempt = document.createElement('button');
+          attempt.className = 'btn btn-small primary';
+          attempt.dataset.gateAct = 'attempt';
+          attempt.textContent = '我想出来了';
+          const open = document.createElement('button');
+          open.className = 'btn btn-small ghost';
+          open.dataset.gateAct = 'open';
+          open.textContent = '直接看卡';
+          actions.append(attempt, open);
+          ui.article.appendChild(actions);
+          scrollDown(false);
         } else if (evt.type === 'done') {
           settle();
           finished = true;
+          lastGate = !!evt.gate;
           const seconds = Math.max(1, Math.round((evt.elapsed_ms || 0) / 1000));
           if (ui.reasoningBody.textContent.trim()) {
             ui.details.hidden = false;
@@ -602,8 +628,11 @@ function bindComposer(sessionId) {
       if (errMessage) throw new Error(errMessage);
       if (!finished) throw new Error('连接提前断开');
 
-      fetch('/api/sessions/' + sessionId + '/extract', { method: 'POST' }).catch(() => {});
-      pollDrafts(sessionId, baseline);
+      // 闸门那一轮模型没回答，抽卡会从「提问 + 闸门文案」里抽出垃圾卡。
+      if (!lastGate) {
+        fetch('/api/sessions/' + sessionId + '/extract', { method: 'POST' }).catch(() => {});
+        pollDrafts(sessionId, baseline);
+      }
     } catch (err) {
       setHint('出错了：' + err.message, true);
     } finally {
@@ -613,6 +642,35 @@ function bindComposer(sessionId) {
       updateSendState();
       textarea.focus();
     }
+  });
+
+  // 闸门按钮：事件委托，历史消息与流式新增的消息共用一套逻辑。
+  document.addEventListener('click', async (event) => {
+    const btn = event.target.closest('[data-gate-act]');
+    if (!btn) return;
+    const box = btn.closest('[data-gate-log]');
+    const logId = box && box.dataset.gateLog;
+    if (!logId) return;
+    const act = btn.dataset.gateAct;
+    btn.disabled = true;
+    try {
+      if (act === 'attempt') {
+        await postJSON('/api/gate/' + logId + '/attempt', {});
+        setHint('好，继续问——我不打断了。');
+        textarea.focus();
+      } else if (act === 'open') {
+        const data = await postJSON('/api/gate/' + logId + '/open', {});
+        window.location.reload();   // 卡片正文已作为 assistant 消息落库，刷新即见
+        return;
+      }
+    } catch (err) {
+      setHint('出错了：' + err.message, true);
+      btn.disabled = false;
+      return;
+    }
+    // 成功后把按钮组收起来，避免重复点击
+    box.innerHTML = '';
+    box.remove();
   });
 
   textarea.addEventListener('keydown', (event) => {

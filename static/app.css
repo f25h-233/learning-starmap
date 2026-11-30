@@ -137,6 +137,17 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
 }
 .msg-meta { font-size: 11px; color: var(--muted); }
 
+/* 闸门：一条普通消息 + 两个按钮。**不做弹窗/遮罩** —— 弹窗的第一反应是
+   「这软件在挡我」。设计 §9 的「一按就开的门」，延伸出来是「不按也能开」，
+   所以退路那个按钮永远在，且视觉更轻（ghost）。 */
+.gate-actions {
+  display: flex; gap: 8px; flex-wrap: wrap; margin-top: 2px;
+}
+.gate-card {
+  border: 1px solid var(--line); border-left: 3px solid var(--accent);
+  border-radius: 8px; padding: 12px 14px; background: #fcfdfd; max-width: 640px;
+}
+
 /* 围栏代码块：msg-body 是 pre-wrap，块内必须换回 pre，否则每行都带着「一、」式的自然段间距 */
 .code-block {
   margin: 10px 0; border: 1px solid var(--line); border-radius: 8px;
