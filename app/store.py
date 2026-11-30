@@ -941,27 +941,34 @@ def latest_tutor_meta(conn, session_id: int) -> dict | None:
 
 
 def latest_gate_meta(conn, session_id: int) -> dict | None:
-    """最近一条 assistant 消息里有没有闸门记录。
+    """**上一条 assistant 消息**里有没有闸门记录（不是「最近一条带闸门的」）。
 
-    ⚠️ **不许用 `LIKE '%"gate"%'`。** `latest_tutor_meta` 用子串匹配，
-    结果是任何名字里带 `tutor` 的键都会误命中（R14 实测：水位线跳到无状态
-    消息 → 静默回 INIT）。这里用 `json_extract`，键名精确匹配，且前置
-    `json_valid` 防止历史脏数据让查询抛错。
+    ⚠️ 判据必须是「最后一条 assistant」而不是「最后一条带 gate 的」。
+    后者会让闸门在首次拦截后永久失效：拦截(A,带gate) → 冷却放行一轮 →
+    模型正常回答(B,不带gate) → 再问时查询跳过 B 又找到 A → 永远 cooldown。
+    冷却的语义是「用户刚被拦过、这一轮得让他回应」，回应完就该解除。
+
+    ⚠️ **不许用 `LIKE '%"gate"%'` 判「这条消息有没有闸门记录」。** 它与
+    `latest_tutor_meta` 的子串匹配同型：实测 `{"route": {"gate": 0}}`、
+    `{"keywords": ["gate"]}` 这类**嵌套键 / 数组值**都会被误命中（而写进
+    值里的 `"gateway"` 反而不中——引号不闭）。取回 `meta_json` 后
+    `json.loads` + 顶层键精确判断；解析失败或 JSON 不是对象都按
+    「没有记录」处理。
     """
     row = one(
         conn,
         "SELECT id, meta_json FROM message "
         "WHERE session_id = ? AND role = 'assistant' "
-        "  AND meta_json IS NOT NULL AND json_valid(meta_json) "
-        "  AND json_extract(meta_json, '$.gate') IS NOT NULL "
         "ORDER BY id DESC LIMIT 1",
         (session_id,),
     )
     if row is None:
         return None
     try:
-        meta = json.loads(row["meta_json"])
+        meta = json.loads(row.get("meta_json") or "{}")
     except Exception:
+        return None
+    if not isinstance(meta, dict):
         return None
     gate = meta.get("gate")
     if not isinstance(gate, dict):

@@ -45,13 +45,16 @@ REASONS = (
     "ambiguous",
     "node_no_strong_card",
     "low_information",
-    "no_cards",
+    "low_cover",
+    "no_nodes",
 )
 
 #: 强信号（与 digest.STRONG_SIGNALS 同口径）。只有这两种卡值得拦。
 STRONG_SIGNALS = ("error_corrected", "stuck_then_solved")
 
 #: 递卡的优先级：错过的 > 卡过的 > 其它。同档内按分数降序。
+#: 后两档当前**进不来**（`_eligible_cards` 只放行 STRONG_SIGNALS）；留着是
+#: 为了将来放宽信号范围时排序逻辑不用重写。
 SIGNAL_PRIORITY = {
     "error_corrected": 0,
     "stuck_then_solved": 1,
@@ -60,6 +63,7 @@ SIGNAL_PRIORITY = {
 }
 
 #: 界面上显示的中文标签。**只用于渲染，不改卡片存储值。**
+#: `render()` 通用查表；当前只有 error_corrected / stuck_then_solved 进得来。
 SIGNAL_LABEL = {
     "error_corrected": "你错过的",
     "stuck_then_solved": "你卡过的",
@@ -87,7 +91,7 @@ DONE_MARKERS = (
 )
 
 #: 否定前缀：DONE 词前面出现这些，「我懂了」不算「懂了」
-NEGATIONS = ("不", "没", "还没", "别")
+NEGATIONS = ("不", "没", "别")
 
 #: 疑问标记。**封闭结构**（问号 + 疑问代词），不做开放词表。
 QUESTION_MARKERS = (
@@ -373,7 +377,9 @@ def decide(conn, session_id: int, text: str, *, has_images: bool = False) -> Dec
     # 4. 节点匹配
     index = _build_index(conn, int(subject_id))
     if not index.node_grams:
-        return _pass(cfg, "no_cards")
+        # 语义是「本学科根本没有 leaf/section 节点」，不是「节点上没有卡」。
+        # 后者走 `node_no_strong_card`（`_eligible_cards` 返回空）。
+        return _pass(cfg, "no_nodes")
 
     query_grams = set(grams(text))
     hits: list[tuple[float, int]] = []
@@ -385,12 +391,29 @@ def decide(conn, session_id: int, text: str, *, has_images: bool = False) -> Dec
             hits.append((score, node_id))
 
     if not hits:
-        # 区分「完全没命中」与「命中了但全是泛词」——两者的调参方向相反
-        any_hit = any(
-            _cover(query_grams, gs, index.idf, 0.0)[0] > 0.0
-            for gs in index.node_grams.values()
-        )
-        return _pass(cfg, "low_information" if any_hit else "no_node_hit")
+        # 区分三种「没命中」——它们的调参方向完全不同：
+        #   no_node_hit     : 一个 gram 都没重叠（话题完全不在知识树里）
+        #   low_information : 有重叠，但全是泛词（idf 全部低于门槛）
+        #   low_cover       : 命中了有信息量的词，但覆盖率没到阈值（阈值高低问题）
+        # ⚠️ 旧实现只问「有没有任何 gram 重叠」就报 low_information，真实库
+        #    14/14 全是误标：那 14 条都含 idf≥2 的词，属于 low_cover。
+        any_overlap = False
+        any_informative = False
+        for doc_grams in index.node_grams.values():
+            _score, _matched, informative = _cover(
+                query_grams, doc_grams, index.idf, cfg.idf_floor
+            )
+            if doc_grams & query_grams:
+                any_overlap = True
+            if informative:
+                any_informative = True
+        if not any_overlap:
+            reason = "no_node_hit"
+        elif not any_informative:
+            reason = "low_information"
+        else:
+            reason = "low_cover"
+        return _pass(cfg, reason)
 
     hits.sort(reverse=True)
 
@@ -434,13 +457,18 @@ def _eligible_cards(conn, node_id: int, text: str, index: _Index,
                     cfg: GateConfig) -> list[dict]:
     """这个节点上值得递出去的卡，已按「信号优先级 → 分数」排序。
 
-    只收 active + move + 强信号 + 非 self。触发命中作为**加分**（不是条件）：
-    它写作「解题中的症状」，在疑问句上天然弱，但命中的确说明这张卡更该递。
+    只收 primary + active + move + 强信号 + 非 self。`store.node_cards` 返回
+    primary 与 related 两种边，**related 不参与出题**：它是给星图连线用的，
+    接进来会让《列表操作》借到 `len()` / `for` / `return` 这些不属于它的卡。
+    触发命中作为**加分**（不是条件）：它写作「解题中的症状」，在疑问句上
+    天然弱，但命中的确说明这张卡更该递。
     """
     pool = store.node_cards(conn, node_id, statuses=("active",))
     query_grams = set(grams(text))
     out: list[dict] = []
     for card in pool:
+        if str(card.get("role") or "") != "primary":
+            continue          # related 边是给星图连线的，不是给闸门出题的
         if str(card.get("card_type") or "") != "move":
             continue
         if str(card.get("source_kind") or "") != "borrowed":
