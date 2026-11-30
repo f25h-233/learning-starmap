@@ -938,3 +938,32 @@ def latest_tutor_meta(conn, session_id: int) -> dict | None:
     except Exception:
         return None
     return {"message_id": int(row["id"]), "tutor": meta.get("tutor")}
+
+
+def latest_gate_meta(conn, session_id: int) -> dict | None:
+    """最近一条 assistant 消息里有没有闸门记录。
+
+    ⚠️ **不许用 `LIKE '%"gate"%'`。** `latest_tutor_meta` 用子串匹配，
+    结果是任何名字里带 `tutor` 的键都会误命中（R14 实测：水位线跳到无状态
+    消息 → 静默回 INIT）。这里用 `json_extract`，键名精确匹配，且前置
+    `json_valid` 防止历史脏数据让查询抛错。
+    """
+    row = one(
+        conn,
+        "SELECT id, meta_json FROM message "
+        "WHERE session_id = ? AND role = 'assistant' "
+        "  AND meta_json IS NOT NULL AND json_valid(meta_json) "
+        "  AND json_extract(meta_json, '$.gate') IS NOT NULL "
+        "ORDER BY id DESC LIMIT 1",
+        (session_id,),
+    )
+    if row is None:
+        return None
+    try:
+        meta = json.loads(row["meta_json"])
+    except Exception:
+        return None
+    gate = meta.get("gate")
+    if not isinstance(gate, dict):
+        return None
+    return {"message_id": int(row["id"]), "gate": gate}
