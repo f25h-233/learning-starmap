@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from datetime import datetime, timezone
@@ -211,6 +212,15 @@ ALLOWED_TAGS = ("基础", "易错", "进阶")
 
 
 def format_transcript(messages: Iterable[dict], limit: int = MAX_TRANSCRIPT_CHARS) -> str:
+    """把一轮对话拍成文本，给抽卡提示词用。
+
+    ⚠️ **图片必须留下痕迹**。自动抽卡（`main.py:97/708`）不传 `image_parts`，
+    模型根本拿不到图；而旧实现连「这一轮发过图」都不写，于是整轮只剩一句
+    「这个怎么做」——抽卡模型无从判断学生卡在哪。实测后果：截图提问的会话
+    抽出来的卡与题目无关（2026-11-30 查历史图片丢失时发现）。
+    这里写的是**占位标记**（不是图本身）：真正的图由调用方通过 `image_parts`
+    以原生多模态形式给，两条路不要混。
+    """
     lines: list[str] = []
     for message in messages:
         role = message.get("role")
@@ -218,14 +228,80 @@ def format_transcript(messages: Iterable[dict], limit: int = MAX_TRANSCRIPT_CHAR
             continue
         label = "学生" if role == "user" else "老师"
         content = (message.get("content") or "").strip()
-        if not content:
+        images = _stored_image_count(message)
+        if not content and not images:
             continue
+        if images:
+            note = f"（含 {images} 张图片）" if content else "（只发了图片，没有文字）"
+            content = f"{content}\n{note}" if content else note
         lines.append(f"[{label}] {content}")
     text = "\n\n".join(lines)
     if len(text) > limit:
         text = text[-limit:]  # 保留最近的一段
         text = "…（前面截断）\n" + text
     return text
+
+
+def _stored_image_count(message: dict) -> int:
+    """这条消息存了几张图。只数不改——抽卡要的是「有没有图」这个事实。
+
+    认两种形状：现在的 `/media/<name>` 引用，和早期版本内联的 `image_url`。
+    parts_json 坏掉时按 0 算：抽卡不该因为一条脏 json 整个失败。
+    """
+    return len(_stored_image_parts(message))
+
+
+def _stored_image_parts(message: dict) -> list[dict]:
+    """取出这条消息里的图片引用（原顺序，只认形状、不读盘）。"""
+    raw = message.get("parts_json")
+    if not raw:
+        return []
+    try:
+        parts = json.loads(raw)
+    except Exception:
+        return []
+    if not isinstance(parts, list):
+        return []
+    return [
+        part
+        for part in parts
+        if isinstance(part, dict)
+        and ((part.get("type") == "image" and part.get("path")) or part.get("type") == "image_url")
+    ]
+
+
+def _turn_image_parts(messages: Iterable[dict], settings: Settings, *, limit: int = 6) -> list[dict]:
+    """从一轮对话里把图读成模型能吃的 parts。
+
+    为什么要读盘：这一轮的上一条消息里存的是 `/media/<name>` 路径引用，
+    模型要的是图片字节。读不到就跳过那一张——抽卡是「尽力」，不是「必须」，
+    一张坏图不该让整轮抽卡失败（与 `chat._history_image_part` 同一套取舍）。
+    """
+    from .chat import _encode_image  # noqa: PLC0415  循环导入：chat 已 import cards 之外的模块
+
+    out: list[dict] = []
+    for message in messages:
+        for part in _stored_image_parts(message):
+            if len(out) >= limit:
+                return out
+            url = (part.get("image_url") or {}).get("url") if part.get("type") == "image_url" else ""
+            if url:
+                out.append({"type": "image_url", "image_url": {"url": url}})
+                continue
+            name = str(part.get("path") or "")
+            name = name[len("/media/"):] if name.startswith("/media/") else name
+            if not name:
+                continue
+            path = settings.images_dir / name
+            try:
+                path.resolve().relative_to(settings.images_dir.resolve())
+                data = path.read_bytes()
+            except Exception:
+                continue
+            import mimetypes  # noqa: PLC0415
+
+            out.append(_encode_image(data, mimetypes.guess_type(path.name)[0] or "image/png"))
+    return out
 
 
 def _node_catalog(conn, settings: Settings, subject_id: int, transcript: str) -> list[dict]:
@@ -481,6 +557,13 @@ def extract_from_turn(
     transcript = format_transcript(turn)
     if not transcript.strip():
         return {"worth_recording": False, "reason": "这一轮没有内容", "cards": []}
+
+    if image_parts is None:
+        # 自动抽卡（`main.py:97/708`）不传 image_parts，于是模型只拿到一句
+        # 「这个怎么做」——截图提问的会话抽出来的卡跟题目完全无关（2026-11-30）。
+        # 从这一轮里把图读回来，走和聊天**同一个**编码函数（`chat._encode_image`），
+        # 保证同一张图两条链路的 token 成本与画质一致。
+        image_parts = _turn_image_parts(turn, settings) or None
 
     catalog = _node_catalog(conn, settings, subject_id, transcript)
     tier = get_tier(conn)

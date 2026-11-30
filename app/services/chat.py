@@ -5,11 +5,17 @@
 
 提示词缓存：system 提示词每次逐字相同，历史消息按原顺序拼接，
 不塞时间戳、不重排、不注入随机 ID——缓存命中与未命中的价差在 50 倍以上（设计 §5）。
+
+历史里的图片：**跟着原消息一起重发**，位置不动。
+不这么做的话，模型只有「当轮」看得见图，下一轮就只剩一句「这个怎么做」——
+实测后果是它先说了一整套嵌套循环的步骤，下一轮却说「你没贴题目，我手里没有原图」。
+而挂回原位（而不是只挂最新一张）是为了 prefix 逐字不变：改一处，缓存价位差 50 倍。
 """
 
 from __future__ import annotations
 
 import base64
+import io
 import json
 import mimetypes
 import time
@@ -23,21 +29,139 @@ from . import indexer, tutor
 
 MAX_HISTORY_MESSAGES = 24
 MAX_HISTORY_CHARS = 24_000
+# 图片回放的预算。本机截图实测 2048x1536（3.15 MP），按约 750 token/百万像素估
+# 单张约 2.4k token——这只是**估算**，各家的图像计费口径并不公开且不一致。
+# 直接把历史全量重发，翻了几页截图的会话每轮就多付一万多 token；所以两道闸：
+#   ① 一轮最多带几张；② 整个历史最多带几张（从最近往前数）。
+# 只限张数、不按种子哈希抽样：同一份历史必须算出同一组图，否则 prefix 每轮都变（GC5）。
+MAX_IMAGES_PER_MESSAGE = 4
+MAX_HISTORY_IMAGES = 6
+
+# 发图前统一缩到这个长边（像素）。同一份实测样本（d5f81812…jpg）：
+# 2048x1536 / 1122 KB → 1280x960 / 318 KB，约 0.92 MP。
+# 文字仍然清楚：把题目区裁出来放大 1.5 倍逐字核对过，
+# `以上语句的执行结果` 这一行在缩后版本里完全可辨（对照图在 .cache/imgcheck/）。
+# **当轮与历史走同一个变换**——同一张图两轮字节不同，prefix 就对不上，缓存白费。
+IMAGE_MAX_EDGE = 1280
+IMAGE_QUALITY = 85
 
 
-def _history_for_llm(conn, session_id: int) -> list[dict]:
+def _encode_image(data: bytes, mime: str) -> dict:
+    """图片字节 → 模型能吃的 data URL part。缩放 + 重编码都在这里，**唯一入口**。
+
+    当轮新发的图和历史回放的图必须走同一函数、同一参数：Pillow 的缩放与 JPEG
+    编码是确定性的，同一份字节输入永远得到同一个 data URL，prefix 才能逐字不变。
+
+    压不动（没有 Pillow、格式不认、坏图）就原字节发出去：少省一点 token，
+    好过这一轮报错。记住这里是「尽力」而不是「必须」。
+    """
+    try:
+        from PIL import Image  # noqa: PLC0415  Pillow 是可选加速路径
+
+        with Image.open(io.BytesIO(data)) as image:
+            image.load()
+            if max(image.size) > IMAGE_MAX_EDGE:
+                image.thumbnail((IMAGE_MAX_EDGE, IMAGE_MAX_EDGE))
+            buf = io.BytesIO()
+            image.convert("RGB").save(buf, format="JPEG", quality=IMAGE_QUALITY)
+        data = buf.getvalue()
+        mime = "image/jpeg"
+    except Exception:
+        pass
+    encoded = base64.b64encode(data).decode("ascii")
+    return {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}}
+
+
+def _stored_image_paths(message: dict) -> list[str]:
+    """从一条消息里取出存的图片引用（原顺序）。
+
+    现在只存 `/media/<name>`；`image_url` 是早期版本存 base64 的遗留格式，
+    也一并认（见 `main.py:_enrich` 的同一段兼容逻辑）。
+    """
+    raw = message.get("parts_json")
+    if not raw:
+        return []
+    try:
+        parts = json.loads(raw)
+    except Exception:
+        return []
+    if not isinstance(parts, list):
+        return []
+    out: list[str] = []
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        if part.get("type") == "image" and part.get("path"):
+            out.append(str(part["path"]))
+        elif part.get("type") == "image_url":
+            url = (part.get("image_url") or {}).get("url")
+            if url:
+                out.append(str(url))
+    return out
+
+
+def _history_image_part(source: str, settings: Settings) -> dict | None:
+    """历史里的一条图片引用 → `_encode_image` 的 part。
+
+    读不到（文件被删、路径越界、不是图片）返回 None：**只丢这一张**。
+    回放历史是「补材料」，不是这一轮的必要输入——一张坏图不能把整轮打成 500。
+    """
+    if source.startswith("data:"):
+        # 早期版本已经把 base64 存进库里了，原样发（无法再压，只能认）
+        return {"type": "image_url", "image_url": {"url": source}}
+    name = source[len("/media/"):] if source.startswith("/media/") else source
+    if not name or Path(name).name != name:
+        return None
+    path = settings.images_dir / name
+    try:
+        path.resolve().relative_to(settings.images_dir.resolve())
+        data = path.read_bytes()
+    except Exception:
+        return None
+    return _encode_image(data, mimetypes.guess_type(path.name)[0] or "image/png")
+
+
+def _history_for_llm(conn, session_id: int, settings: Settings) -> list[dict]:
+    """重建给模型的历史。**图片跟着原消息回放**，位置不动（保 prefix、保缓存）。
+
+    两道预算同时算：字符数与图片张数。图片从最近往前分配（越近越可能还在讲），
+    同一条消息内保留前几张（那批图是一起发的，没有先后）。
+
+    最后一条按契约是本轮 user 消息（调用方随后会把它弹掉换成带状态块的版本）。
+    但它的图**照样编码**、照样从这里带出去：`build_messages` 弹掉最后一条时，
+    会把这批图原封不动接回去，那样两轮之间的 prefix 才逐字不变。
+    """
     messages = store.list_messages(conn, session_id)[-MAX_HISTORY_MESSAGES:]
     out: list[dict] = []
     total = 0
+    images_left = MAX_HISTORY_IMAGES
     for message in reversed(messages):
         if message["role"] not in ("user", "assistant"):
             continue
         content = (message.get("content") or "").strip()
-        if not content:
+        sources = _stored_image_paths(message)[:MAX_IMAGES_PER_MESSAGE]
+        if not content and not sources:
             continue
         if total + len(content) > MAX_HISTORY_CHARS:
             break
-        out.append({"role": message["role"], "content": content})
+        image_parts: list[dict] = []
+        for source in sources:
+            if images_left <= 0:
+                break
+            part = _history_image_part(source, settings)
+            if part:
+                image_parts.append(part)
+                images_left -= 1
+        if not content and not image_parts:
+            continue  # 只发图的那轮、图又全都读不回来 → 没有可发的内容
+        if image_parts:
+            # 有图没字的情况下也给一个 text part：模型得知道「这一轮用户只发了图」，
+            # 否则一个只有图片的 content 数组在它眼里没有可回应的文字锚点。
+            text = content or "（这一轮只发了图，没有文字）"
+            out.append({"role": message["role"],
+                        "content": [{"type": "text", "text": text}, *image_parts]})
+        else:
+            out.append({"role": message["role"], "content": content})
         total += len(content)
     out.reverse()
     return out
@@ -66,16 +190,25 @@ def build_messages(
         state_block = ""
 
     messages: list[dict] = [{"role": "system", "content": system_prompt}]
-    messages.extend(_history_for_llm(conn, session_id))
+    messages.extend(_history_for_llm(conn, session_id, settings))
     # ⚠️ 本轮 user 消息在调用本函数**之前**就已落库 → `_history_for_llm` 会把它当成
     #    历史的最后一条带上来。弹掉且**只弹这一条**，再用带状态块的正文补回去。
     #    必须用 `if` 不用 `while`：`while` 会一路弹掉前几轮的 user 消息
     #    （连说两句同一个问题时，真实历史就被静默吃掉了）。这是本函数最容易错的地方。
+    #
+    #    本轮**已经编码好的图**要顺手接过来：不接的话，这一轮要么重读一遍磁盘
+    #    （多一次编解码），要么与历史里的那次不一致（prefix 变形、缓存失效）。
+    current_images: list[dict] = []
     if messages and messages[-1]["role"] == "user":
-        messages.pop()
+        popped = messages.pop()
+        if isinstance(popped.get("content"), list):
+            current_images = [p for p in popped["content"][1:] if p.get("type") == "image_url"]
     body = (state_block + "\n\n" + text).strip() if state_block else text
     if image_parts:
-        messages.append({"role": "user", "content": [{"type": "text", "text": body}, *image_parts]})
+        # 调用方明确传了图（走非流式的 send_turn、或历史里读不到）→ 以它为准
+        current_images = list(image_parts)
+    if current_images:
+        messages.append({"role": "user", "content": [{"type": "text", "text": body}, *current_images]})
     else:
         messages.append({"role": "user", "content": body})
     return messages
@@ -86,8 +219,7 @@ def _image_part(path: str) -> dict | None:
     if not file.is_file():
         return None
     mime = mimetypes.guess_type(file.name)[0] or "image/png"
-    data = base64.b64encode(file.read_bytes()).decode("ascii")
-    return {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{data}"}}
+    return _encode_image(file.read_bytes(), mime)
 
 
 def _auto_title(conn, session_id: int, text: str) -> None:
@@ -113,26 +245,24 @@ def send_turn(
     if session is None:
         raise ValueError(f"会话不存在：{session_id}")
 
-    parts: list[dict] = []
-    if image_paths:
-        # 只允许读 data/images 下的文件，防止把任意路径塞进来
-        root = settings.images_dir.resolve()
-        for path in image_paths:
-            resolved = Path(path).resolve()
-            try:
-                resolved.relative_to(root)
-            except ValueError as exc:
-                raise ValueError(f"图片不在 data/images 下：{path}") from exc
-            part = _image_part(str(resolved))
-            if part:
-                parts.append(part)
+    #   ⚠️ 落库的必须是 `/media/<name>` 路径，不是 base64。
+    #   旧实现这里存的是 data URL，与 `stream_turn`（走 `_image_parts` 存路径）
+    #   不一致：同一个会话两个入口写进去的东西形状不同，后果有三——
+    #     ① 库里躺 base64：一张 2048x1536 的截图（1,149,385 字节）原样编码成
+    #        data URL 是 1,532,539 字节（约 1.5MB）；存路径的形状只有 74 字节
+    #        （`[{"type":"image","path":"/media/<32位hex>.jpg"}]`），差 2 万倍；
+    #     ② 历史回放读到 data URL 就**没法再压**，只能原样发；
+    #     ③ `/turn` 与 `/stream` 的图在 token 成本上差好几倍。
+    #   注：真实库里目前 39 条全是路径形状（旧实现没在这台机器上被 `/turn` 写过），
+    #   所以这个 bug 是**潜在**的，不是存量数据污染。
+    llm_parts, stored_parts = _image_parts(image_paths or [], settings)
 
     # 状态块必须在**用户消息落库之前**算好：`note_user_turn` 要把这句话计入
     # 失败 / 认领上一轮的零信息，而 `build_messages` 读到的是已落库的历史。
     cfg, _errors = tutor.load_config(conn)
     state = tutor.fold(conn, session_id) if cfg.enabled else tutor.TutorState()
     if cfg.enabled:
-        state = tutor.note_user_turn(state, text, has_images=bool(parts))
+        state = tutor.note_user_turn(state, text, has_images=bool(llm_parts))
         state_block = tutor.render_state(state, cfg)
     else:
         state_block = ""
@@ -142,13 +272,13 @@ def send_turn(
         session_id,
         "user",
         text,
-        parts=parts or None,
+        parts=stored_parts or None,
     )
     indexer.index_message(conn, settings, user_message)
     _auto_title(conn, session_id, text or "（图片）")
 
     messages = build_messages(
-        conn, settings, session_id, text, state_block=state_block, image_parts=parts or None
+        conn, settings, session_id, text, state_block=state_block, image_parts=llm_parts or None
     )
 
     # 文本和图片对模型是等价的输入，同一条消息、同一个模型，不另开「视觉」通道
@@ -171,7 +301,7 @@ def send_turn(
         prereq = _prereq_for(conn, session, state)
         new_state, notes = tutor.apply_actions(
             state, actions, text=result.text, user_text=text,
-            has_images=bool(parts), seq=int(user_message["id"]), prereq=prereq, cfg=cfg,
+            has_images=bool(llm_parts), seq=int(user_message["id"]), prereq=prereq, cfg=cfg,
         )
         # 顺序要紧：先落 assistant 消息（evidence 行要它的 id）→ 再写 evidence
         # （`persist` 内部「先写行、再推进水位」）→ 最后把**已推进**的状态写进 meta。
