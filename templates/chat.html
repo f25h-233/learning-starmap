@@ -102,6 +102,13 @@
         </div>
         {% endif %}
         {% if m.content %}<div class="msg-body">{{ m.content }}</div>{% endif %}
+        {% if m.gate %}
+        <div class="gate-actions" data-gate-log="{{ m.gate.log_id }}"
+             data-card-id="{{ m.gate.card_id or '' }}">
+          <button class="btn btn-small primary" data-gate-act="attempt">我想出来了</button>
+          <button class="btn btn-small ghost" data-gate-act="open">直接看卡</button>
+        </div>
+        {% endif %}
         {% if m.role == 'assistant' and m.model %}
         <div class="msg-meta">{{ m.model }}{% if m.elapsed_s %} · {{ m.elapsed_s }}s{% endif %}</div>
         {% endif %}

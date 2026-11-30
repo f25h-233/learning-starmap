@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 from . import config, db, embed, store
 from .services import cards as cards_svc
 from .services import digest as digest_svc
+from .services import gate as gate_svc
 from .services import indexer as indexer_svc
 from .services import observe as observe_svc
 from .services import chat as chat_svc
@@ -57,8 +58,26 @@ def _enrich(messages: list[dict]) -> list[dict]:
             meta = {}
         item["reasoning"] = meta.get("reasoning")
         item["elapsed_s"] = round(meta["elapsed_ms"] / 1000) if meta.get("elapsed_ms") else None
+        # 闸门消息的按钮靠它渲染（chat.html）。老消息没有 meta / 老版本 meta 里
+        # 没有 gate 键 → None，模板 `{% if m.gate %}` 自然不渲染。
+        item["gate"] = meta.get("gate") if isinstance(meta.get("gate"), dict) else None
         out.append(item)
     return out
+
+
+def _gate_card_text(card: dict) -> str:
+    """把卡片正文拼成一条消息。**信噪比优先**：先给「什么时候用 / 怎么做」，
+    其余字段有才给。不写「以下是」这种垫词。"""
+    lines = [card.get("title") or ""]
+    if card.get("trigger"):
+        lines.append(f"\n什么时候用：{card['trigger']}")
+    if card.get("action"):
+        lines.append(f"\n怎么做：{card['action']}")
+    if card.get("product"):
+        lines.append(f"\n该得到：{card['product']}")
+    if card.get("failure"):
+        lines.append(f"\n什么时候它不灵：{card['failure']}")
+    return "\n".join(part for part in lines if part.strip())
 
 
 def _capture_image_parts(settings: config.Settings, sources: list[str]) -> list[dict]:
@@ -189,6 +208,10 @@ class RenameIn(BaseModel):
 
 class MergeIn(BaseModel):
     into: int
+
+
+class GateIn(BaseModel):
+    strictness: str = "medium"
 
 
 # ── 应用工厂 ──────────────────────────────────────────────────────────
@@ -895,6 +918,71 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
     @app.post("/api/config/tutor")
     def api_set_tutor(payload: TutorIn, conn=Depends(get_conn)):
         return {"enabled": tutor_svc.set_enabled(conn, payload.enabled)}
+
+    # ── 闸门（M2-4）：两个按钮 + 档位配置 ──────────────────────────────
+    # 「先试一步」那条消息上的两个按钮打到这里。**不经过模型**：证据落库与
+    # 卡片正文都靠确定性代码。
+
+    @app.post("/api/gate/{log_id}/attempt")
+    def api_gate_attempt(log_id: int, conn=Depends(get_conn)):
+        """用户点「我想出来了」。写 gate_attempt(grade=1)，幂等。"""
+        row = store.one(conn, "SELECT session_id FROM gate_log WHERE id = ?", (log_id,))
+        if row is None or row.get("session_id") is None:
+            raise HTTPException(404, "闸门记录不存在")
+        try:
+            result = gate_svc.apply_attempt(conn, log_id, session_id=int(row["session_id"]))
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        # 写一条 assistant 消息把闸门消息「挤下去」，否则冷却会让下一问永远放行
+        session_id = int(row["session_id"])
+        message = store.add_message(
+            conn, session_id, "assistant", "好。那你继续问 —— 我不打断了。", model=None,
+        )
+        indexer_svc.index_message(conn, settings, message)
+        return {**result, "message_id": int(message["id"])}
+
+    @app.post("/api/gate/{log_id}/open")
+    def api_gate_open(log_id: int, conn=Depends(get_conn)):
+        """用户点「直接看卡」。写 gate_open(grade=NULL)，返回卡片正文。"""
+        row = store.one(conn, "SELECT session_id FROM gate_log WHERE id = ?", (log_id,))
+        if row is None or row.get("session_id") is None:
+            raise HTTPException(404, "闸门记录不存在")
+        session_id = int(row["session_id"])
+        try:
+            card = gate_svc.apply_open(conn, log_id, session_id=session_id)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        if card is None:
+            raise HTTPException(404, "卡片已不可用")
+        rendered = gate_svc.render_card(card)
+        message = store.add_message(
+            conn, session_id, "assistant",
+            _gate_card_text(rendered),
+            model=None,
+            meta={"gate_card": {"log_id": log_id, "card_id": rendered["id"]}},
+        )
+        indexer_svc.index_message(conn, settings, message)   # 卡片正文有检索价值
+        return {"ok": True, "message_id": int(message["id"]), "card": rendered}
+
+    @app.get("/api/config/gate")
+    def api_get_gate(conn=Depends(get_conn)):
+        cfg, errors = gate_svc.load_config(conn)
+        return {
+            "strictness": cfg.strictness,
+            "node_cover": cfg.node_cover,
+            "idf_floor": cfg.idf_floor,
+            "invalid_keys": errors,
+        }
+
+    @app.post("/api/config/gate")
+    def api_set_gate(payload: GateIn, conn=Depends(get_conn)):
+        value = (payload.strictness or "").strip().lower()
+        if value not in gate_svc.STRICTNESS_LEVELS:
+            raise HTTPException(400, f"未知档位：{value}")
+        store.set_config(conn, gate_svc.KEY_STRICTNESS, value)
+        cfg, errors = gate_svc.load_config(conn)
+        return {"strictness": cfg.strictness, "node_cover": cfg.node_cover,
+                "idf_floor": cfg.idf_floor, "invalid_keys": errors}
 
     # ── 强制出口一键直达（spec §6.7.6）：**不经过模型**，直接驱动状态机 ──
     @app.post("/api/chat/{session_id}/tutor/{action}")
