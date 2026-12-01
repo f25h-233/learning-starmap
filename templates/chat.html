@@ -102,6 +102,12 @@
         </div>
         {% endif %}
         {% if m.content %}<div class="msg-body">{{ m.content }}</div>{% endif %}
+        {% if m.truncated and m.role == 'assistant' %}
+        <div class="msg-truncated" role="status">
+          回答被输出上限截断了{% if m.max_tokens %}（{{ m.max_tokens }} token）{% endif %}——后半段没写出来。
+          把 <code>[llm].chat</code> 调大，或者把问题拆小一点再问。
+        </div>
+        {% endif %}
         {% if m.gate %}
         <div class="gate-actions" data-gate-log="{{ m.gate.log_id }}"
              data-card-id="{{ m.gate.card_id or '' }}">

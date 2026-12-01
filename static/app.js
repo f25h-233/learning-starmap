@@ -615,6 +615,18 @@ function bindComposer(sessionId) {
             meta.textContent = evt.model + ' · ' + seconds + 's';
             ui.article.appendChild(meta);
           }
+          // 截断不能只打日志：用户看到的「话说到一半」必须当场有解释，
+          // 否则和正常写完一模一样（服务端已把同样的话写进消息 meta，刷新也在）。
+          if (evt.truncated) {
+            const notice = document.createElement('div');
+            notice.className = 'msg-truncated';
+            notice.setAttribute('role', 'status');
+            notice.textContent = '回答被输出上限截断了'
+              + (evt.max_tokens ? '（' + evt.max_tokens + ' token）' : '')
+              + '——后半段没写出来。把 [llm].chat 调大，或者把问题拆小一点再问。';
+            ui.article.appendChild(notice);
+            scrollDown(false);
+          }
           scrollDown(false);
           // 每轮结束都问一次服务端「现在该不该露出出口条」。
           // 只靠首屏那次刷新的话，聊到失败阈值时条子根本不在页面上——

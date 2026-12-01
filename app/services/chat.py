@@ -24,7 +24,7 @@ from typing import Any, Iterator
 
 from .. import prompts, store
 from ..config import Settings
-from ..llm import complete, stream as llm_stream
+from ..llm import complete, is_truncated, stream as llm_stream
 from . import gate as gate_svc
 from . import indexer, tutor
 
@@ -340,13 +340,13 @@ def send_turn(
         conn, settings, session_id, text, state_block=state_block, image_parts=llm_parts or None
     )
 
-    # 文本和图片对模型是等价的输入，同一条消息、同一个模型，不另开「视觉」通道
+    # 文本和图片对模型是等价的输入，同一条消息、同一个模型，不另开「视觉」通道。
+    # 预算不写死在这里：`[llm].chat`（默认 16000）——4000 会让思考把正文挤掉。
     result = complete(
         "chat",
         messages,
         settings,
         temperature=0.6 if temperature is None else temperature,
-        max_tokens=4000,
         conn=conn,
         session_id=session_id,
     )
@@ -355,7 +355,9 @@ def send_turn(
     # 但 `apply_actions` 拿的是**模型原文**——六段 / 四段都在原文里，且
     # `_parse_labeled` 会自己剔掉标记行（R13），不需要我们再剥一次。
     clean, actions = tutor.split_markers(result.text)
-    meta: dict[str, Any] = {}
+    # 截断要跟着消息一起落库：刷新页面之后还得能看见「这句是断的」。
+    cut_meta = truncation_meta(result)
+    meta: dict[str, Any] = dict(cut_meta)
     if cfg.enabled:
         prereq = _prereq_for(conn, session, state)
         new_state, notes = tutor.apply_actions(
@@ -376,13 +378,17 @@ def send_turn(
         # ⚠️ 键名只能是 `tutor` / `notes`：`store.latest_tutor_meta` 用
         #    `meta_json LIKE '%"tutor"%'` 做**子串匹配**，任何名字里带 tutor 的
         #    其它键（如 tutor_notes）都会让它误命中到没有状态的消息上（R14）。
-        _write_meta(conn, int(assistant["id"]), {"tutor": new_state.dump(), "notes": notes})
+        _write_meta(
+            conn, int(assistant["id"]),
+            {"tutor": new_state.dump(), "notes": notes, **cut_meta},
+        )
         assistant = store.one(conn, "SELECT * FROM message WHERE id = ?", (int(assistant["id"]),))
-        meta = {"notes": notes, "phase": new_state.phase}
+        meta = {"notes": notes, "phase": new_state.phase, **cut_meta}
     else:
         assistant = store.add_message(
             conn, session_id, "assistant", result.text,
             model=result.model, tokens_in=result.tokens_in, tokens_out=result.tokens_out,
+            meta=cut_meta or None,
         )
 
     indexer.index_message(conn, settings, assistant)
@@ -391,6 +397,22 @@ def send_turn(
         "model": result.model,
         "latency_ms": result.latency_ms,
         "tutor": meta,
+        "truncated": result.truncated,
+    }
+
+
+def truncation_meta(result) -> dict[str, Any]:
+    """把「这一轮被截断」写进消息 meta（没截断就是空 dict）。
+
+    落库而不是只在前端临时提示：刷新页面、换设备打开都得还看得见。
+    键名用 `truncated` / `max_tokens`，与 `_enrich` 读取的一一对应。
+    """
+    if not getattr(result, "truncated", False):
+        return {}
+    return {
+        "truncated": True,
+        "max_tokens": int(getattr(result, "max_tokens", 0) or 0),
+        "finish_reason": getattr(result, "finish_reason", None),
     }
 
 
@@ -612,14 +634,25 @@ def stream_turn(
     reasoning_buf: list[str] = []
     model = ""
     usage: dict[str, Any] = {}
+    finish_reason: str | None = None
 
+    # 预算由配置决定（`[llm].chat`，默认 16000）。写死 4000 时，思考会把正文挤没。
+    budget = settings.token_budget("chat")
     for chunk in llm_stream(
         "chat",
         messages,
         settings,
         temperature=0.6 if temperature is None else temperature,
-        max_tokens=4000,
     ):
+        if "finish_reason" in chunk and not (
+            chunk.get("content") or chunk.get("reasoning")
+        ):
+            # 收尾块，没有内容。**不能**当成 delta 往下发。
+            # ⚠️ 必须先判「这帧真的没内容」再 continue：有的上游会把
+            #    finish_reason 和最后一段正文塞进同一个 delta，无条件跳过
+            #    会把最后一段字吃掉（那就成了新的「截断」）。
+            finish_reason = chunk.get("finish_reason")
+            continue
         if chunk.get("model"):
             model = chunk["model"]
         if chunk.get("usage"):
@@ -637,9 +670,20 @@ def stream_turn(
     # ⚠️ 前端拿到的是**逐字流**（用户已经看见标记了），这里剥的只是落库正文；
     #    要前端也不显示，得在 SSE 层做缓冲，那是 T5/前端的事，不在本任务。
     clean, actions = tutor.split_markers(raw)
+    cut = is_truncated(finish_reason, int(usage.get("completion_tokens") or 0), budget)
+    cut_meta: dict[str, Any] = (
+        {"truncated": True, "max_tokens": budget, "finish_reason": finish_reason} if cut else {}
+    )
+    if cut:
+        print(
+            f"[chat] 回复被截断：finish_reason={finish_reason!r} "
+            f"tokens_out={usage.get('completion_tokens')}/{budget}——把 [llm].chat 调大",
+            flush=True,
+        )
     meta: dict[str, Any] = {
         "reasoning": "".join(reasoning_buf) or None,
         "elapsed_ms": elapsed_ms,
+        **cut_meta,
     }
     tutor_meta: dict[str, Any] = {}
     new_state: tutor.TutorState | None = None
@@ -675,4 +719,8 @@ def stream_turn(
         "model": model,
         "elapsed_ms": elapsed_ms,
         "tutor": tutor_meta,
+        # 截断必须让前端知道：以前这一轮和正常写完长得一模一样，
+        # 用户只能自己发现「话说一半」。
+        "truncated": cut,
+        "max_tokens": budget if cut else None,
     }

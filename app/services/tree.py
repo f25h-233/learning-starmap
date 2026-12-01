@@ -383,7 +383,9 @@ def build_tree(
             [{"role": "user", "content": content}],
             settings,
             validate=_validate,
-            max_tokens=16000,  # 一整本书的 TOC 可能上百个叶子，8000 会截断
+            # 预算走配置（`[llm].tree`，默认 16000）：一整本书的 TOC 可能
+            # 上百个叶子，8000 会截断。
+            max_tokens=settings.token_budget("tree"),
             temperature=0.2,
             conn=conn,
         )

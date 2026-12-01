@@ -245,7 +245,8 @@ def generate(conn, settings: Settings, session_id: int) -> dict:
             [{"role": "user", "content": prompt}],
             settings,
             validate=_validate,
-            max_tokens=2000,
+            # 预算走配置（`[llm].digest`，默认 2000）。
+            max_tokens=settings.token_budget("digest"),
             temperature=0.2,
             conn=conn,
             session_id=session_id,

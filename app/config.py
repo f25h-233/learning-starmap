@@ -23,6 +23,28 @@ ROOT = Path(__file__).resolve().parent.parent
 
 DEFAULT_REF = "mock:mock"
 
+# 各任务的输出预算（max_tokens）。**思考 token 也从这里扣**，所以聊天这种
+# 「人设 + 长回答」的任务必须留足：4000 在 2026-12-01 实测会被思考吃光，
+# 正文断在半句（真实库 message#170/#176），甚至一个字不剩（#178）。
+#
+# 为什么是 32000 而不是「干脆不传」：
+#   * 不传 `max_tokens` 时，不少兼容端点会回落到自己的小默认值（常见 4096/8192），
+#     比写死 4000 好不了多少——「取消」可能反而更容易断；
+#   * 上游实测照收 65536，32000 留了一半余量给「思考很长 + 正文很长」的最坏情况；
+#   * 成本可以忽略：一次顶格 32000 输出按 deepseek 价位不到一分钱，
+#     而截断导致重问一轮要重付全部输入 token，更贵。
+# 配置 [llm] 表可以按任务覆盖；写 0 表示**不传 max_tokens**（交给上游默认）。
+DEFAULT_TOKEN_BUDGETS: dict[str, int] = {
+    "chat": 32000,
+    "tree": 32000,
+    "extract": 16000,
+    "extract_self": 8000,
+    "digest": 4000,
+    "receipt": 2400,
+    "grade": 8000,
+}
+DEFAULT_TOKEN_BUDGET = 16000
+
 
 class ConfigError(RuntimeError):
     pass
@@ -137,6 +159,32 @@ class Settings:
             return self.candidates(task)[0][1]
         except ConfigError:
             return ""
+
+    # ── 输出预算 ────────────────────────────────────────────────────
+    @property
+    def llm_section(self) -> dict[str, Any]:
+        return self.raw.get("llm") or {}
+
+    def token_budget(self, task: str, override: int | None = None) -> int:
+        """这个任务这一轮给多少 max_tokens。
+
+        优先级：调用点显式传的 `override` > `[llm]` 里同名键 > `[llm].default`
+        > 内置 `DEFAULT_TOKEN_BUDGETS[task]` > `DEFAULT_TOKEN_BUDGET`。
+
+        **`0` 是一个有意义的值**：表示「不把这个参数发给上游」。推理模型会把
+        思考算进 completion_tokens，各家对「不给 max_tokens 时的默认值」口径
+        又不一致，所以留这个口子，而不是把 0 当成「没配」。
+        """
+        if override is not None:
+            return max(0, int(override))
+        section = self.llm_section
+        for key in (task, "default"):
+            if key in section:
+                try:
+                    return max(0, int(section[key]))
+                except (TypeError, ValueError):
+                    break  # 配置写坏了不静默吞，落到内置默认并留痕
+        return DEFAULT_TOKEN_BUDGETS.get(task, DEFAULT_TOKEN_BUDGET)
 
 
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:

@@ -614,9 +614,10 @@ def extract_from_turn(
         [{"role": "user", "content": content}],
         settings,
         validate=_validate,
-        # 8000 不是「想要更长的卡」：推理模型的思考额度也从这里扣，4000 会被思考吃光、
-        # 回来一个空字符串（实测 2026-11-24 连挂两次）。提示词变长后尤其明显。
-        max_tokens=8000,
+        # 预算走配置（`[llm].extract`，默认 8000）。这个数字不是「想要更长的卡」：
+        # 推理模型的思考额度也从这里扣，4000 会被思考吃光、回来一个空字符串
+        # （实测 2026-11-24 连挂两次）。提示词变长后尤其明显。
+        max_tokens=settings.token_budget("extract"),
         temperature=0.2,
         conn=conn,
         session_id=session_id,
@@ -857,7 +858,7 @@ def _extract_self_discovery(
             [{"role": "user", "content": prompt}],
             settings,
             validate=_validate,
-            max_tokens=4000,
+            max_tokens=settings.token_budget("extract_self"),
             temperature=0.2,
             conn=conn,
             session_id=session_id,

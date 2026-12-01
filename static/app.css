@@ -137,6 +137,17 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
 }
 .msg-meta { font-size: 11px; color: var(--muted); }
 
+/* 截断提示：回答断在半句时要**明说**，不能和正常写完长得一样。
+   用 warn 系而不是红色报错——内容是对的，只是没写完。 */
+.msg-truncated {
+  font-size: 12px; line-height: 1.6; color: var(--warn);
+  background: var(--warn-soft); border: 1px solid #f0d7ab;
+  border-radius: 8px; padding: 8px 10px;
+}
+.msg-truncated code {
+  background: rgba(180, 83, 9, .12); padding: 1px 4px; border-radius: 4px;
+}
+
 /* 闸门：一条普通消息 + 两个按钮。**不做弹窗/遮罩** —— 弹窗的第一反应是
    「这软件在挡我」。设计 §9 的「一按就开的门」，延伸出来是「不按也能开」，
    所以退路那个按钮永远在，且视觉更轻（ghost）。 */

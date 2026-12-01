@@ -227,7 +227,10 @@ def build(conn, settings: Settings, session_id: int) -> dict:
             [{"role": "user", "content": _prompt(clean_facts, mode)}],
             settings,
             validate=_validate,
-            max_tokens=1200,
+            # receipt 的 task 名也是 `digest`（共用路由），但它的提示词只要求
+            # 五段短文字，预算刻意更小：用 `[llm].receipt` 这个独立旋钮，
+            # 不跟着 `[llm].digest` 一起被调大。
+            max_tokens=settings.token_budget("receipt"),
             temperature=0.3,
             conn=conn,
             session_id=session_id,

@@ -61,6 +61,9 @@ def _enrich(messages: list[dict]) -> list[dict]:
         # 闸门消息的按钮靠它渲染（chat.html）。老消息没有 meta / 老版本 meta 里
         # 没有 gate 键 → None，模板 `{% if m.gate %}` 自然不渲染。
         item["gate"] = meta.get("gate") if isinstance(meta.get("gate"), dict) else None
+        # 截断标记跟着消息走：刷新/换设备打开也还看得见「这句是断的」。
+        item["truncated"] = bool(meta.get("truncated"))
+        item["max_tokens"] = meta.get("max_tokens")
         out.append(item)
     return out
 
