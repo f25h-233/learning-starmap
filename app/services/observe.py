@@ -155,7 +155,10 @@ def summary(conn, subject_id: int | None = None) -> dict:
     # 闸门使用次数：**由服务端在拦截那一刻写 gate_log**，不靠模型上报
     #（对标项目的教训：任何计数如果依赖模型主动调用，真实使用中会静默永不触发）。
     # 「放行」也是一次闸门使用：这个数回答的是「闸门有没有在跑」，不是「拦了几个」。
-    gate_uses = int(scalar(conn, "SELECT COUNT(*) FROM gate_log WHERE 1 = 1" + ev_clause, ev_params, 0))
+    gate_uses = int(scalar(
+        conn,
+        "SELECT COUNT(*) FROM gate_log WHERE COALESCE(reason, '') <> 'qa_mode'" + ev_clause,
+        ev_params, 0))
     # 闸门分档：**`gate_uses` 的语义不变**（全部行 = 判断过的次数），
     # 新增两键回答「拦了几次」「其中多少次点了看卡」。
     gate_blocks = int(scalar(
