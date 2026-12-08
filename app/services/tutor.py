@@ -32,6 +32,9 @@ VERIFY_LABELS = ("核查结果", "原因", "建议", "下一步")
 #    后者是模型正文输出的四段标签（VERIFY_LABELS，GC29 固定）。
 
 # ── 配置（GC28：非法值必须报出来，不许静默回落） ──────────────────────
+# ⚠️ `tutor_enabled` 已**退役**（2026-12-04）：开关搬到 `chatmode.KEY_MODE` 的
+# `chat_mode`（`qa` / `tutor`）。这里保留常量名只是为了不让历史代码 ImportError，
+# `load_config` 不再读它——读到它就会又造出第二个开关。
 KEY_ENABLED = "tutor_enabled"
 KEY_THRESHOLD = "tutor_failure_threshold"
 KEY_RESEARCH = "tutor_research_per_step"
@@ -44,15 +47,6 @@ class TutorConfig:
     failure_threshold: int = 3      # 失败到几次给【强制出口】
     research_per_step: int = 3      # 同一步最多检索几次
     state_budget: int = 600         # 状态块字符预算（spec: 300–600）
-
-
-def _as_bool(raw: str, default: bool) -> bool | None:
-    text = (raw or "").strip().lower()
-    if text in ("1", "true", "on", "yes"):
-        return True
-    if text in ("0", "false", "off", "no"):
-        return False
-    return None if text else default
 
 
 def _as_int(raw: str, default: int, low: int, high: int) -> int | None:
@@ -74,11 +68,11 @@ def load_config(conn) -> tuple[TutorConfig, list[str]]:
     """
     errors: list[str] = []
 
-    raw_enabled = store.get_config(conn, KEY_ENABLED, None)
-    enabled = _as_bool(raw_enabled or "", True)
-    if enabled is None:
-        errors.append(KEY_ENABLED)
-        enabled = True
+    # enabled 不再从 `tutor_enabled` 读（那个键已退役，见上）。这里改问 `chatmode`，
+    # 让「关掉引导」的旧行为（整条教学链退回）继续成立，同时只有一个真相源。
+    from . import chatmode  # 局部导入：避免 tutor ↔ chatmode 的模块级循环
+
+    enabled = chatmode.get_mode(conn) == chatmode.MODE_TUTOR
 
     raw_threshold = store.get_config(conn, KEY_THRESHOLD, None)
     threshold = _as_int(raw_threshold or "", 3, 2, 9)
@@ -102,12 +96,23 @@ def load_config(conn) -> tuple[TutorConfig, list[str]]:
 
 
 def get_enabled(conn) -> bool:
-    cfg, _ = load_config(conn)
-    return cfg.enabled
+    """引导（= 专家模式）是否开着。**薄转发**到 `chatmode`，不读第二个键。
+
+    2026-12-04 起档位只有一个真相源：`app_config.chat_mode`（`qa` / `tutor`）。
+    `KEY_ENABLED` 与 `tutor_enabled` 已退役——两个开关管同一件事，迟早打架。
+    保留本函数名是为了让调用方（`build_messages` / `main.page_ctx` / 旧测试）
+    不用改签名；语义没变：「这一轮走不走教学流程」。
+    """
+    from . import chatmode  # 局部导入：避免 tutor ↔ chatmode 的模块级循环
+
+    return chatmode.get_mode(conn) == chatmode.MODE_TUTOR
 
 
 def set_enabled(conn, value: bool) -> bool:
-    store.set_config(conn, KEY_ENABLED, "1" if value else "0")
+    """旧布尔开关的兼容入口：True → `tutor`，False → `qa`。"""
+    from . import chatmode
+
+    chatmode.set_mode(conn, chatmode.MODE_TUTOR if value else chatmode.MODE_QA)
     return bool(value)
 
 

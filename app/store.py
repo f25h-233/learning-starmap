@@ -917,6 +917,29 @@ def get_receipt(conn, session_id: int) -> dict | None:
 # ══════════════════════════════════════════════════════════════════
 
 
+def latest_user_mode(conn, session_id: int) -> str | None:
+    """这一场最近一条 user 消息上记的档位；没有返回 None。
+
+    ⚠️ 只查 **user** 消息。`latest_tutor_meta` 用 `LIKE '%"tutor"%'` 子串匹配，
+    把 `{"mode": "tutor"}` 写进 assistant meta 会让**值**里的 "tutor" 被误命中，
+    水位线跳到没有教学状态的消息上 → 计划静默回 INIT。
+    """
+    row = one(
+        conn,
+        "SELECT meta_json FROM message WHERE session_id = ? AND role = 'user' "
+        "  AND meta_json IS NOT NULL ORDER BY id DESC LIMIT 1",
+        (session_id,),
+    )
+    if row is None:
+        return None
+    try:
+        meta = json.loads(row.get("meta_json") or "{}")
+    except Exception:
+        return None
+    mode = meta.get("mode") if isinstance(meta, dict) else None
+    return mode if isinstance(mode, str) and mode else None
+
+
 def latest_tutor_meta(conn, session_id: int) -> dict | None:
     """这一场最新一条带教学状态的消息。
 

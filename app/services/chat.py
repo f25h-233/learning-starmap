@@ -25,7 +25,7 @@ from typing import Any, Iterator
 from .. import prompts, store
 from ..config import Settings
 from ..llm import complete, is_truncated, stream as llm_stream
-from . import gate as gate_svc
+from . import chatmode, gate as gate_svc
 from . import indexer, tutor
 
 MAX_HISTORY_MESSAGES = 24
@@ -174,6 +174,8 @@ def build_messages(
     session_id: int,
     text: str,
     *,
+    mode: str | None = None,
+    prev_mode: str | None = None,
     state_block: str = "",
     image_parts: list[dict] | None = None,
 ) -> list[dict]:
@@ -182,12 +184,17 @@ def build_messages(
     GC27：状态块拼在**最后一条 user 消息正文的最前面**，不进 system。
     system 必须逐字稳定（GC5：缓存命中与未命中的价差 50 倍以上）。
 
-    引导关掉时状态块一律不注入：关掉引导就该**整条链路退回旧行为**，
-    留着状态块等于半开——模型会看到相位却没有人设解释它。
+    **两档人设完全独立**（2026-12-04，spec `2026-12-04-chat-mode-design.md`）：
+    答疑 → `chat_qa.md`，专家 → `chat_system.md`，不抽公共片段。
+
+    答疑轮一律不注入状态块：那一档没有相位，模型看到相位却没有人设解释它，
+    正是「半开」的毛病（旧 `enabled=False` 分支同一条理由）。
     """
-    enabled = tutor.get_enabled(conn)
-    system_prompt = prompts.load("chat_system" if enabled else "chat_system_min")
-    if not enabled:
+    mode = chatmode.resolve(conn, mode)
+    system_prompt = prompts.load(
+        "chat_qa" if mode == chatmode.MODE_QA else "chat_system"
+    )
+    if mode != chatmode.MODE_TUTOR:
         state_block = ""
 
     messages: list[dict] = [{"role": "system", "content": system_prompt}]
@@ -204,7 +211,17 @@ def build_messages(
         popped = messages.pop()
         if isinstance(popped.get("content"), list):
             current_images = [p for p in popped["content"][1:] if p.get("type") == "image_url"]
-    body = (state_block + "\n\n" + text).strip() if state_block else text
+    # 档位横幅（GC27：拼进 user 正文，绝不进 system）。顺序固定为
+    # **状态块 → 横幅 → 用户正文**：既有的四条断言以「【当前板块】」开头
+    # （m16_04 ⑤/⑪/⑪b、m16_12 ⑦），横幅放后面它们全部保持绿。
+    banner = chatmode.banner(mode)
+    if prev_mode and prev_mode != mode:
+        row = store.latest_tutor_meta(conn, session_id) or {}
+        note = chatmode.switch_note(prev_mode, mode, **chatmode.plan_position_meta(row.get("tutor")))
+        if note:
+            banner = banner + "\n" + note
+    head = "\n\n".join(part for part in (state_block, banner) if part)
+    body = (head + "\n\n" + text).strip() if head else text
     if image_parts:
         # 调用方明确传了图（走非流式的 send_turn、或历史里读不到）→ 以它为准
         current_images = list(image_parts)
@@ -245,12 +262,16 @@ def send_turn(
     session_id: int,
     text: str,
     *,
+    mode: str | None = None,
     image_paths: list[str] | None = None,
     temperature: float | None = None,
 ) -> dict:
     session = store.get_session(conn, session_id)
     if session is None:
         raise ValueError(f"会话不存在：{session_id}")
+
+    mode = chatmode.resolve(conn, mode)
+    prev_mode = store.latest_user_mode(conn, session_id)
 
     #   ⚠️ 落库的必须是 `/media/<name>` 路径，不是 base64。
     #   旧实现这里存的是 data URL，与 `stream_turn`（走 `_image_parts` 存路径）
@@ -267,15 +288,22 @@ def send_turn(
     # ── 闸门（M2）──────────────────────────────────────────────────────
     # 与 `stream_turn` 同一顺序：`decide()` 必须在 `tutor.note_user_turn()`
     # **之前**（它就在下面几行），命中时状态机一个字段都不改。
+    #
+    # **答疑档整条绕过**（2026-12-04）：用户在「直接答」还被拦一句「先想想」，
+    # 正是这一档要治的病。但**仍然写一行 gate_log**（reason='qa_mode'），
+    # 否则校准脚本会把答疑轮误算成「闸门没跑」（GC41 的同一条理由）。
     gate_decision = None
-    if _gate_enabled(conn):
+    if mode == chatmode.MODE_QA:
+        gate_decision = gate_svc.bypass(conn, "qa_mode")
+    elif _gate_enabled(conn):
         gate_decision = gate_svc.decide(
             conn, session_id, text, has_images=bool(llm_parts)
         )
 
     if gate_decision is not None and gate_decision.matched:
         user_message = store.add_message(
-            conn, session_id, "user", text, parts=stored_parts or None
+            conn, session_id, "user", text, parts=stored_parts or None,
+            meta=chatmode.mark_mode(None, mode),
         )
         indexer.index_message(conn, settings, user_message)
         _auto_title(conn, session_id, text or "（图片）")
@@ -313,8 +341,9 @@ def send_turn(
     # 状态块必须在**用户消息落库之前**算好：`note_user_turn` 要把这句话计入
     # 失败 / 认领上一轮的零信息，而 `build_messages` 读到的是已落库的历史。
     cfg, _errors = tutor.load_config(conn)
-    state = tutor.fold(conn, session_id) if cfg.enabled else tutor.TutorState()
-    if cfg.enabled:
+    is_tutor = mode == chatmode.MODE_TUTOR
+    state = tutor.fold(conn, session_id) if is_tutor else tutor.TutorState()
+    if is_tutor:
         state = tutor.note_user_turn(state, text, has_images=bool(llm_parts))
         state_block = tutor.render_state(state, cfg)
     else:
@@ -326,6 +355,7 @@ def send_turn(
         "user",
         text,
         parts=stored_parts or None,
+        meta=chatmode.mark_mode(None, mode),
     )
     indexer.index_message(conn, settings, user_message)
     _auto_title(conn, session_id, text or "（图片）")
@@ -337,7 +367,8 @@ def send_turn(
         )
 
     messages = build_messages(
-        conn, settings, session_id, text, state_block=state_block, image_parts=llm_parts or None
+        conn, settings, session_id, text, mode=mode, prev_mode=prev_mode,
+        state_block=state_block, image_parts=llm_parts or None,
     )
 
     # 文本和图片对模型是等价的输入，同一条消息、同一个模型，不另开「视觉」通道。
@@ -358,7 +389,7 @@ def send_turn(
     # 截断要跟着消息一起落库：刷新页面之后还得能看见「这句是断的」。
     cut_meta = truncation_meta(result)
     meta: dict[str, Any] = dict(cut_meta)
-    if cfg.enabled:
+    if is_tutor:
         prereq = _prereq_for(conn, session, state)
         new_state, notes = tutor.apply_actions(
             state, actions, text=result.text, user_text=text,
@@ -533,6 +564,7 @@ def stream_turn(
     session_id: int,
     text: str,
     *,
+    mode: str | None = None,
     image_paths: list[str] | None = None,
     temperature: float | None = None,
 ) -> Iterator[dict]:
@@ -540,6 +572,9 @@ def stream_turn(
     session = store.get_session(conn, session_id)
     if session is None:
         raise ValueError(f"会话不存在：{session_id}")
+
+    mode = chatmode.resolve(conn, mode)
+    prev_mode = store.latest_user_mode(conn, session_id)
 
     llm_parts, stored_parts = _image_parts(image_paths or [], settings)
 
@@ -551,14 +586,17 @@ def stream_turn(
     # `decide()` 只读、`record()` 才写：前者要赶在落库之前，后者要等 user
     # 消息拿到 id。这两个动作分家就是为了同时满足两条时间线。
     gate_decision = None
-    if _gate_enabled(conn):
+    if mode == chatmode.MODE_QA:
+        gate_decision = gate_svc.bypass(conn, "qa_mode")
+    elif _gate_enabled(conn):
         gate_decision = gate_svc.decide(
             conn, session_id, text, has_images=bool(llm_parts)
         )
 
     if gate_decision is not None and gate_decision.matched:
         user_message = store.add_message(
-            conn, session_id, "user", text, parts=stored_parts or None
+            conn, session_id, "user", text, parts=stored_parts or None,
+            meta=chatmode.mark_mode(None, mode),
         )
         indexer.index_message(conn, settings, user_message)
         _auto_title(conn, session_id, text or "（图片）")
@@ -604,7 +642,8 @@ def stream_turn(
 
     # 同 `send_turn`：状态块必须在 user 消息落库**之前**算好。
     cfg, _errors = tutor.load_config(conn)
-    if cfg.enabled:
+    is_tutor = mode == chatmode.MODE_TUTOR
+    if is_tutor:
         state = tutor.note_user_turn(
             tutor.fold(conn, session_id), text, has_images=bool(llm_parts)
         )
@@ -613,7 +652,10 @@ def stream_turn(
         state = tutor.TutorState()
         state_block = ""
 
-    user_message = store.add_message(conn, session_id, "user", text, parts=stored_parts or None)
+    user_message = store.add_message(
+        conn, session_id, "user", text, parts=stored_parts or None,
+        meta=chatmode.mark_mode(None, mode),
+    )
     indexer.index_message(conn, settings, user_message)
     _auto_title(conn, session_id, text or "（图片）")
     # GC41：放行也写一行 gate_log —— 只记拦截会让校准脚本把「放行」误算成
@@ -626,7 +668,8 @@ def stream_turn(
     yield {"type": "user", "message_id": int(user_message["id"])}
 
     messages = build_messages(
-        conn, settings, session_id, text, state_block=state_block, image_parts=llm_parts or None
+        conn, settings, session_id, text, mode=mode, prev_mode=prev_mode,
+        state_block=state_block, image_parts=llm_parts or None,
     )
 
     started = time.time()
@@ -687,7 +730,7 @@ def stream_turn(
     }
     tutor_meta: dict[str, Any] = {}
     new_state: tutor.TutorState | None = None
-    if cfg.enabled:
+    if is_tutor:
         # T4 报告 §5-9 把这一处交接给 T8：前端只走 `/stream`（`static/app.js:462`），
         # 这里不接的话前置分支在产品路径上是死代码——`send_turn` 只有测试在用。
         prereq = _prereq_for(conn, session, state)
@@ -700,7 +743,7 @@ def stream_turn(
         conn,
         session_id,
         "assistant",
-        (clean or raw) if cfg.enabled else raw,
+        (clean or raw) if is_tutor else raw,
         model=model or None,
         tokens_in=usage.get("prompt_tokens"),
         tokens_out=usage.get("completion_tokens"),
