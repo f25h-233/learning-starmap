@@ -27,6 +27,7 @@ from .services import gate as gate_svc
 from .services import indexer as indexer_svc
 from .services import observe as observe_svc
 from .services import chat as chat_svc
+from .services import chatmode as chatmode_svc
 from .services import materials as materials_svc
 from .services import receipt as receipt_svc
 from .services import search as search_svc
@@ -158,7 +159,13 @@ class SessionIn(BaseModel):
 class TurnIn(BaseModel):
     text: str = ""
     extract: bool = True
+    mode: str | None = None
     image_paths: list[str] = Field(default_factory=list)
+
+
+# ⚠️ 与 TutorIn 同理：必须在模块级（PEP 563 下函数内定义的模型拿不到注解）。
+class ChatModeIn(BaseModel):
+    mode: str
 
 
 class CaptureIn(BaseModel):
@@ -277,6 +284,7 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
             "embed_status": embed.status(settings),
             "card_tier": cards_svc.get_tier(conn),
             "tutor_enabled": tutor_svc.get_enabled(conn),
+            "chat_mode": chatmode_svc.get_mode(conn),
             "asset_v": ASSET_VERSION,
             "observation": observe_svc.summary(conn, int(subject["id"])),
         }
@@ -709,6 +717,7 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
                 session_id,
                 payload.text.strip(),
                 image_paths=payload.image_paths or None,
+                mode=payload.mode,
             )
         except Exception as exc:
             raise HTTPException(502, f"模型调用失败：{exc}") from exc
@@ -921,6 +930,17 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
     @app.post("/api/config/tutor")
     def api_set_tutor(payload: TutorIn, conn=Depends(get_conn)):
         return {"enabled": tutor_svc.set_enabled(conn, payload.enabled)}
+
+    @app.get("/api/config/chat_mode")
+    def api_get_chat_mode(conn=Depends(get_conn)):
+        return {"mode": chatmode_svc.get_mode(conn), "modes": list(chatmode_svc.MODES)}
+
+    @app.post("/api/config/chat_mode")
+    def api_set_chat_mode(payload: ChatModeIn, conn=Depends(get_conn)):
+        try:
+            return {"mode": chatmode_svc.set_mode(conn, payload.mode)}
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
 
     # ── 闸门（M2-4）：两个按钮 + 档位配置 ──────────────────────────────
     # 「先试一步」那条消息上的两个按钮打到这里。**不经过模型**：证据落库与
@@ -1165,6 +1185,7 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
                 for event in chat_svc.stream_turn(
                     conn, settings, session_id, payload.text.strip(),
                     image_paths=payload.image_paths or None,
+                    mode=payload.mode,
                 ):
                     yield "data: " + json.dumps(event, ensure_ascii=False) + "\n\n"
                 yield "data: " + json.dumps({"type": "end"}, ensure_ascii=False) + "\n\n"

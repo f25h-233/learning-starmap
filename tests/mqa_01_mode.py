@@ -172,4 +172,66 @@ harness.check("decision=pass / reason=qa_mode",
               grows and grows[0]["decision"] == "pass" and grows[0]["reason"] == "qa_mode",
               str(grows))
 
+print("③ 路由与请求体")
+g = client.get("/api/config/chat_mode")
+harness.check("GET 返回当前档位与可选值",
+              g.status_code == 200 and g.json()["mode"] == "tutor"
+              and g.json()["modes"] == ["qa", "tutor"], g.text[:200])
+p = client.post("/api/config/chat_mode", json={"mode": "qa"})
+harness.check("POST 切到答疑", p.status_code == 200 and p.json()["mode"] == "qa", p.text[:200])
+harness.check("GET 读得到刚写进去的档位",
+              client.get("/api/config/chat_mode").json()["mode"] == "qa")
+bad = client.post("/api/config/chat_mode", json={"mode": "expert"})
+harness.check("非法档位 400（写配置处不许静默）", bad.status_code == 400, bad.text[:200])
+client.post("/api/config/chat_mode", json={"mode": "tutor"})
+
+# 请求体带 mode：/turn 与 /stream 都生效（抓发给模型的 system）
+sidp = store.create_session(conn, mid, title="请求带档位")
+captured: list[list[dict]] = []
+_orig = chat_svc.complete
+
+
+def _cap(task, msgs, *args, **kwargs):
+    captured.append(msgs)
+    return _orig(task, msgs, *args, **kwargs)
+
+
+chat_svc.complete = _cap
+try:
+    harness.set_mock_response(settings, "chat", "答。")
+    client.post(f"/api/chat/{sidp}/turn",
+                json={"text": "问一句", "extract": False, "mode": "qa"})
+finally:
+    chat_svc.complete = _orig
+harness.check("/turn 的 mode 生效", captured and captured[0][0]["content"] == prompts.load("chat_qa"),
+              str(len(captured)))
+
+stream_cap: list[list[dict]] = []
+_orig_stream = chat_svc.llm_stream
+
+
+def _cap_stream(task, msgs, *args, **kwargs):
+    stream_cap.append(msgs)
+    yield {"content": "答。"}
+    yield {"finish_reason": "stop"}
+
+
+chat_svc.llm_stream = _cap_stream
+try:
+    with client.stream("POST", f"/api/chat/{sidp}/stream",
+                       json={"text": "再问", "extract": False, "mode": "qa"}) as _r:
+        _r.read()
+finally:
+    chat_svc.llm_stream = _orig_stream
+harness.check("/stream 的 mode 生效",
+              stream_cap and stream_cap[0][0]["content"] == prompts.load("chat_qa"),
+              str(len(stream_cap)))
+
+# T2 审查 concern①：`/stream` 是生产路径（前端只走它），答疑档的闸门旁路必须直接断言。
+# 上一段 /turn（mode=qa）与这段 /stream（mode=qa）各写一行，共 2 行。
+gqa = store.rows(conn, "SELECT decision, reason FROM gate_log WHERE session_id = ?", (sidp,))
+harness.check("/stream 答疑档也绕过闸门且留痕（两轮 = 2 行 qa_mode）",
+              len(gqa) == 2 and all(r["reason"] == "qa_mode" and r["decision"] == "pass" for r in gqa),
+              str(gqa))
+
 sys.exit(harness.finish("mqa_01_mode"))
