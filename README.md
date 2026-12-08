@@ -231,11 +231,14 @@ KaTeX 公式用它的 TeX annotation 还原成 `$...$`，不会把渲染后的�
 
 聊天默认是**会教人的老师**，不是有问必答的助手。它一次只给一步、等你做完再核查，判不了就直说判不了。
 
-**怎么开关**：聊天页左下角「引导」下拉（`开` / `关`），等价于
-`POST /api/config/tutor {"enabled": false}`。关掉是**一键退回旧行为**——人设换回
-`app/prompts/chat_system_min.md`（372 字符的旧老师）、状态块不再注入、标记不再解析、
-不写 `tutor_*` 证据、`/turn` 的 `tutor` 字段是空的。`GET /api/config/tutor` 能看到
-当前四项配置与 `invalid_keys`（配置写错不静默回落，会在这里列出来）。
+**怎么开关**：输入框上方的档位排（`答疑` / `专家`），等价于
+`POST /api/config/chat_mode {"mode": "qa" | "tutor"}`。档位是**粘性**的：切了就一直
+保持，直到再动它；不带 `mode` 的请求按配置走。**答疑档**换用
+`app/prompts/chat_qa.md`（独立人设，不注入状态块、不记失败、不被闸门拦，但仍写
+一行 `gate_log(reason='qa_mode')` 留痕）；**专家档**保持 M1.6 全套机器。
+计划原封挂着：切回专家从原来那一步接着走。`GET /api/config/chat_mode` 看当前档位。
+旧入口 `POST /api/config/tutor {"enabled": false}` 保留为**兼容别名**（= 切到答疑档），
+`GET /api/config/tutor` 仍返回四项配置与 `invalid_keys`。
 
 **六段格式**：每一步回复都长这样，标签名一个都不许改（实测 100% 遵循率是这份格式最大的资产）：
 
