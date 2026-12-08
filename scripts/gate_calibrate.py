@@ -3,6 +3,9 @@
 没有这个脚本，调阈值就等于盲调（schema 文档原话）。它同时是阈值调整的
 **唯一依据** —— 不要凭感觉改 `STRICTNESS_LEVELS`。
 
+答疑轮不参与校准（它们本就不该过闸门）：样本按 `meta_json` 里的
+`mode == "qa"` 精确排除，NULL / 解析失败的行保留。
+
 用法：
     python scripts/gate_calibrate.py                     # 当前档位
     python scripts/gate_calibrate.py --strictness tight  # 反事实
@@ -12,6 +15,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -44,10 +48,30 @@ def main() -> int:
 
     msgs = store.rows(
         conn,
-        "SELECT id, session_id, content FROM message WHERE role = 'user' "
+        "SELECT id, session_id, content, meta_json FROM message WHERE role = 'user' "
         "  AND length(content) >= ? ORDER BY id DESC LIMIT ?",
         (args.min_len, args.limit),
     )
+
+    # 答疑轮不过闸门（`gate.bypass(conn, "qa_mode")`），拿它们重放 `decide()`
+    # 会把「拦截率/原因分布」变成两类总体的混合物。用 json.loads + 精确键判断，
+    # 不做 LIKE 子串匹配（json.dumps 的分隔符细节不可靠）。
+    # NULL 或解析失败的行**保留**——宁可多算一条普通样本，也不静默丢数据。
+    kept = []
+    skipped = 0
+    for msg in msgs:
+        meta = None
+        raw = msg["meta_json"]
+        if raw:
+            try:
+                meta = json.loads(raw)
+            except (TypeError, ValueError):
+                meta = None
+        if isinstance(meta, dict) and meta.get("mode") == "qa":
+            skipped += 1
+            continue
+        kept.append(msg)
+    msgs = kept
 
     blocked: list[tuple] = []
     reasons: dict[str, int] = {}
@@ -62,6 +86,7 @@ def main() -> int:
             blocked.append((msg, decision))
 
     total = len(msgs)
+    print(f"已跳过 {skipped} 条答疑轮样本（mode=qa）")
     print(f"样本 {total} 条，拦 {len(blocked)} 条 = "
           f"{(len(blocked) / total if total else 0):.1%}")
     print()

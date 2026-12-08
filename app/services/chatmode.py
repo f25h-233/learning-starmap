@@ -14,8 +14,6 @@
 
 from __future__ import annotations
 
-import copy
-
 from .. import store
 
 KEY_MODE = "chat_mode"
@@ -103,28 +101,6 @@ def switch_note(src: str, dst: str, *, has_plan: bool = False,
         where = f"第 {step} 步「{section}」" if section else f"第 {step} 步"
         return f"回到{where}，接着核查。"
     return "没有进行中的计划，按开场流程重新摸一次底。"
-
-
-def plan_position(state, cfg=None) -> dict:
-    """从 `TutorState` 抽出「有没有活计划、在第几步」。
-
-    「活计划」= `steps` 非空且相位不是 COMPLETE。COMPLETE 之后的状态继续当活计划
-    用会骗人：切回专家时模型会被告知「回到第 N 步」，可那一步早就做完了。
-    """
-    total = len(state.steps)
-    alive = total > 0 and state.phase != "COMPLETE"
-    step = state.current + 1 if total else 0
-    section = ""
-    if total:
-        current = state.step
-        section = (current.section if current else "") or ""
-    return {"has_plan": alive, "step": step, "total": total, "section": section}
-
-
-def switch_note_for(state, src: str, dst: str) -> str:
-    """`switch_note` 的便利入口：直接喂一个 `TutorState`。"""
-    pos = plan_position(state)
-    return switch_note(src, dst, **pos)
 
 
 def plan_position_meta(tutor: dict | None) -> dict:

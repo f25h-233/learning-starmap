@@ -93,7 +93,7 @@ harness.check("gate_blocks = 2（只数 decision='block'）",
               summary["gate_blocks"] == 2, str(summary["gate_blocks"]))
 harness.check("gate_opens = 1（只数 kind='gate_open'）",
               summary["gate_opens"] == 1, str(summary["gate_opens"]))
-harness.check("gate_uses = 3（语义不变：gate_log 全部行）",
+harness.check("gate_uses = 3（真决策行；qa_mode 留痕不算）",
               summary["gate_uses"] == 3, str(summary["gate_uses"]))
 harness.check("gate_open_pct = '50%'（1/2）",
               summary["gate_open_pct"] == "50%", str(summary["gate_open_pct"]))

@@ -283,7 +283,6 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
             "stats": store.subject_stats(conn, int(subject["id"])),
             "embed_status": embed.status(settings),
             "card_tier": cards_svc.get_tier(conn),
-            "tutor_enabled": tutor_svc.get_enabled(conn),
             "chat_mode": chatmode_svc.get_mode(conn),
             "asset_v": ASSET_VERSION,
             "observation": observe_svc.summary(conn, int(subject["id"])),

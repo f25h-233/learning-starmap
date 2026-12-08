@@ -159,8 +159,8 @@ def summary(conn, subject_id: int | None = None) -> dict:
         conn,
         "SELECT COUNT(*) FROM gate_log WHERE COALESCE(reason, '') <> 'qa_mode'" + ev_clause,
         ev_params, 0))
-    # 闸门分档：**`gate_uses` 的语义不变**（全部行 = 判断过的次数），
-    # 新增两键回答「拦了几次」「其中多少次点了看卡」。
+    # 闸门分档：`gate_uses` 只数**真决策过的行**（排除 qa_mode 留痕——那些轮
+    # 根本没咨询过闸门）。新增两键回答「拦了几次」「其中多少次点了看卡」。
     gate_blocks = int(scalar(
         conn, "SELECT COUNT(*) FROM gate_log WHERE decision = 'block' AND 1 = 1" + ev_clause,
         ev_params, 0))
