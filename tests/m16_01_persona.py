@@ -21,8 +21,10 @@ settings = harness.temp_settings()
 from app import db, prompts
 from app.services import tutor
 
+# 第 24-25 行：MIN 改为答疑人设（旧回退人设已退役，T6 删除；注释不写文件名，
+# 免得 T6 删文件前的前置 grep 检查被这两行注释误拦）
 PROMPT = (ROOT / "app" / "prompts" / "chat_system.md").read_text(encoding="utf-8")
-MIN = (ROOT / "app" / "prompts" / "chat_system_min.md").read_text(encoding="utf-8")
+QA = (ROOT / "app" / "prompts" / "chat_qa.md").read_text(encoding="utf-8")
 
 print("① 出口 1：人设长度与四条铁律")
 # 门槛按 R1 校准为 ≥3,500（原 spec 写 4,500，但 brief 自己给的全文实测仅 3,893
@@ -30,7 +32,7 @@ print("① 出口 1：人设长度与四条铁律")
 harness.check("chat_system.md ≥ 3500 字符（实测 3894）", len(PROMPT) >= 3500, f"len={len(PROMPT)}")
 for law in ("一次只给一步", "绝不代做", "不臆造", "不假装"):
     harness.check(f"含铁律「{law}」", law in PROMPT)
-harness.check("回退档保留旧人设", "陪学的老师" in MIN and len(MIN) < 900, f"len={len(MIN)}")
+harness.check("答疑人设短且是答疑老师（<900）", "答疑老师" in QA and len(QA) < 900, f"len={len(QA)}")
 
 print("② 出口 1：六段格式在提示词里，且标签名未被改写")
 for label in tutor.SIX_LABELS:
@@ -86,7 +88,7 @@ harness.check("打开后读到 True", tutor.get_enabled(conn) is True)
 
 print("⑧ prompts.load 读得到两份人设")
 harness.check("load(chat_system) 与文件一致", prompts.load("chat_system") == PROMPT)
-harness.check("load(chat_system_min) 与文件一致", prompts.load("chat_system_min") == MIN)
+harness.check("load(chat_qa) 与文件一致", prompts.load("chat_qa") == QA)
 
 conn.close()
 sys.exit(harness.finish("m16_01_persona"))

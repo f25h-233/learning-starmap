@@ -168,10 +168,10 @@ harness.check("第一问没被吞掉", any("第一问" in str(m["content"]) for 
 harness.check("第二问没被吞掉", any("第二问" in str(m["content"]) for m in users_while),
               str([str(m["content"])[:12] for m in users_while]))
 
-print("⑥ 关掉引导 → 退回旧人设，且不注入状态块")
+print("⑥ 关掉引导（= 答疑档）→ 换答疑人设，且不注入状态块")
 tutor.set_enabled(conn, False)
 msgs_off = chat.build_messages(conn, settings, sid, "这一轮的问题", state_block=block)
-harness.check("system 是旧人设", "陪学的老师" in msgs_off[0]["content"], msgs_off[0]["content"][:60])
+harness.check("system 是答疑人设", "答疑老师" in msgs_off[0]["content"], msgs_off[0]["content"][:60])
 harness.check("状态块不注入", "【当前板块】" not in str(msgs_off[-1]["content"]))
 tutor.set_enabled(conn, True)
 

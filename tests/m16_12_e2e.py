@@ -116,8 +116,9 @@ harness.check("人设含四个核查标签", all(f"【{x}】" in system_p for x 
 for law in ("一次只给一步", "绝不代做", "不臆造", "不假装"):
     harness.check(f"人设含铁律「{law}」", law in system_p)
 harness.check("人设含文本协议", "@@TUTOR action=" in system_p)
-harness.check("人设不是回退档", len(system_p) > len(prompts.load("chat_system_min")) * 5,
-              f"{len(system_p)} vs {len(prompts.load('chat_system_min'))}")
+# 第 119-120 行：基准换成答疑人设
+harness.check("人设不是答疑档", len(system_p) > len(prompts.load("chat_qa")) * 5,
+              f"{len(system_p)} vs {len(prompts.load('chat_qa'))}")
 harness.check("状态块进了 user 正文、没进 system",
               "（第 1/1 步）" not in system_p and "【核查结论】" not in system_p, system_p[:80])
 
@@ -527,18 +528,25 @@ finally:
 harness.check("关灯时 state_block 传进来就是空的（源头就没算）", blocks_off == [""], str(blocks_off))
 # 第二道守卫：就算有人把状态块塞进 `build_messages`，关灯时它也不许进 user 正文。
 # （与上一行是**两层不同位置**的守卫：一处在 send_turn / stream_turn，一处在 build_messages。）
-forged = chat_svc.build_messages(conn, settings, sid_off, "关灯直调", state_block=STEP1.split("\n")[0])
+# 第 530-532 行：关灯直调——正文现在会带档位横幅，判据改为「不含状态块且含原文」
+forged = chat_svc.build_messages(conn, settings, sid_off, "关灯直调",
+                                 state_block=STEP1.split("\n")[0])
 harness.check("关灯时直接给 build_messages 塞状态块也不注入",
-              body_of(forged) == "关灯直调", body_of(forged)[:80])
+              "【当前板块】" not in body_of(forged) and "关灯直调" in body_of(forged),
+              body_of(forged)[:80])
 harness.check("没有状态落库", store.latest_tutor_meta(conn, sid_off) is None, "")
 harness.check("没有 tutor 证据",
               int(db.scalar(conn, "SELECT COUNT(*) FROM evidence WHERE kind LIKE 'tutor_%'", (), 0)) == n_before,
               "")
 harness.check("响应里 tutor 是空的", p_off.get("tutor") == {}, str(p_off.get("tutor")))
 system_off = next(m["content"] for m in sent_off if m["role"] == "system")
-harness.check("system 换回旧人设", "陪学的老师" in system_off and len(system_off) < 900,
+# 关灯 = 答疑档：system 换成 chat_qa 人设（旧回退人设已退役，T6 删除）。
+harness.check("system 换成答疑人设", "答疑老师" in system_off and len(system_off) < 900,
               f"len={len(system_off)}")
-harness.check("状态块不注入", body_of(sent_off) == "我想弄懂洛必达", body_of(sent_off)[:80])
+# 正文带档位横幅（与上一条 forged 同一判据）：不含状态块、含原文即可。
+harness.check("状态块不注入",
+              "【当前板块】" not in body_of(sent_off) and "我想弄懂洛必达" in body_of(sent_off),
+              body_of(sent_off)[:80])
 saved_off = store.list_messages(conn, sid_off)
 harness.check("旧行为：标记不剥（原样落库）",
               any("@@TUTOR action=plan" in (m["content"] or "") for m in saved_off), "")
