@@ -125,18 +125,42 @@ _turn(st, "我想弄懂洛必达", reply=STEP)
 before = tutor.fold(conn, st)
 harness.check("专家档建了计划", before.phase == "WAIT_FEEDBACK", before.phase)
 fails_before = dict(before.fails)
+before_meta = store.latest_tutor_meta(conn, st)
 
-_turn(st, "我不会", mode="qa")
-_turn(st, "还是不懂", mode="qa")
+# ⚠️ 区分力前置：这两句必须**真的**在零信息词表里。第一版用的是「我不会」「还是不懂」
+#    ——实测 `is_no_info` 对两者都是 False，于是答疑轮即使误走教学链路，fails/phase/current
+#    也全不变，下面三条断言是空的（审查抓到的真 Important）。
+harness.check("「不行」在真实零信息词表里", tutor.is_no_info("不行"))
+harness.check("「不会」在真实零信息词表里", tutor.is_no_info("不会"))
+
+_turn(st, "不行", mode="qa")
+_turn(st, "不会", mode="qa")
 after = tutor.fold(conn, st)
 harness.check("答疑轮不记失败", after.fails == fails_before, f"{after.fails} vs {fails_before}")
 harness.check("答疑轮不动相位", after.phase == before.phase, after.phase)
 harness.check("答疑轮不推进步号", after.current == before.current, str(after.current))
+harness.check("答疑轮不新增 tutor 元数据行",
+              (store.latest_tutor_meta(conn, st) or {}).get("message_id")
+              == (before_meta or {}).get("message_id"),
+              str(store.latest_tutor_meta(conn, st)))
 
 _turn(st, "接着来", mode="tutor", reply="【核查结果】通过\n【原因】对\n@@TUTOR action=verify verdict=通过 evidence=user")
 back = tutor.fold(conn, st)
 harness.check("切回专家后计划还在（相位从 WAIT_FEEDBACK 前进到 VERIFY）",
               back.phase == "VERIFY" and back.current == 0, f"{back.phase}/{back.current}")
+
+# 变异证明（不许省）：同一句「不行」在**专家档**必须真的记一次失败，否则上面
+# 「答疑轮不记失败」仍然可能只是「这个词根本不会计数」。
+# ⚠️ 与审查建议的一处偏差：新会话首轮是 INIT，`note_user_turn` 对 INIT 一律早退
+#    （不计数）→ 只打一轮「不行」得 0，永远红。必须先建计划到 WAIT_FEEDBACK 再喂。
+svar = store.create_session(conn, mid, title="零信息变异")
+store.set_config(conn, "chat_mode", "tutor")
+_turn(svar, "我想弄懂洛必达", reply=STEP)
+harness.check("变异夹具相位在 WAIT_FEEDBACK", tutor.fold(conn, svar).phase == "WAIT_FEEDBACK",
+              tutor.fold(conn, svar).phase)
+_turn(svar, "不行", reply="再想想。")
+harness.check("变异证明：「不行」在专家档真的记了一次失败",
+              tutor.fold(conn, svar).fail_count() == 1, str(tutor.fold(conn, svar).fails))
 
 # 2.6 meta：mode 只写 user 消息
 rows = store.rows(conn, "SELECT role, meta_json FROM message WHERE session_id = ?", (st,))
