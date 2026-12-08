@@ -234,4 +234,20 @@ harness.check("/stream 答疑档也绕过闸门且留痕（两轮 = 2 行 qa_mod
               len(gqa) == 2 and all(r["reason"] == "qa_mode" and r["decision"] == "pass" for r in gqa),
               str(gqa))
 
+print("④ 前端：档位排存在、发请求带 mode、「引导」下拉退役")
+ROOT = Path(__file__).resolve().parent.parent
+CHAT_HTML = (ROOT / "templates" / "chat.html").read_text(encoding="utf-8")
+APP_JS = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+CSS = (ROOT / "static" / "app.css").read_text(encoding="utf-8")
+harness.check("档位排有 qa / tutor 两格",
+              'data-mode="qa"' in CHAT_HTML and 'data-mode="tutor"' in CHAT_HTML, "")
+harness.check("档位排在 composer 里（输入框上方）",
+              CHAT_HTML.index('id="mode-row"') > CHAT_HTML.index('id="composer"'), "")
+harness.check("档位排不写在侧栏（「引导」下拉退役）",
+              "setTutor" not in CHAT_HTML and "setTutor" not in APP_JS, "")
+harness.check("app.js 有 setChatMode", "setChatMode" in APP_JS, "")
+harness.check("发消息时带 mode", "mode: chatMode" in APP_JS, "")
+harness.check("CSS 有档位排样式",
+              ".mode-row" in CSS and ".mode-opt" in CSS, "")
+
 sys.exit(harness.finish("mqa_01_mode"))

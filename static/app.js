@@ -17,6 +17,25 @@ async function postJSON(url, payload) {
   return res.json();
 }
 
+// 聊天档位：真相源在服务端（app_config.chat_mode），页面初始值由模板注入。
+let chatMode = (document.getElementById('mode-row') || {}).dataset?.mode || 'tutor';
+
+async function setChatMode(mode) {
+  try {
+    await postJSON('/api/config/chat_mode', { mode });
+    chatMode = mode;
+    const row = document.getElementById('mode-row');
+    if (row) {
+      row.dataset.mode = mode;
+      row.querySelectorAll('.mode-opt').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.mode === mode);
+      });
+    }
+  } catch (err) {
+    alert('切换失败：' + err.message);
+  }
+}
+
 async function renameTheme(themeId) {
   const name = window.prompt('新的主题名');
   if (!name) return;
@@ -462,7 +481,7 @@ function bindComposer(sessionId) {
     const res = await fetch('/api/chat/' + sessionId2 + '/stream', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, image_paths: imagePaths, extract: false }),
+      body: JSON.stringify({ text, image_paths: imagePaths, extract: false, mode: chatMode }),
     });
     if (!res.ok || !res.body) throw new Error((await res.text()) || ('HTTP ' + res.status));
     const reader = res.body.getReader();
@@ -903,15 +922,6 @@ async function archiveDrafts(sessionId) {
 async function setTier(tier) {
   try {
     await postJSON('/api/config/card_tier', { tier });
-  } catch (err) {
-    alert('设置失败：' + err.message);
-  }
-}
-
-async function setTutor(value) {
-  try {
-    await postJSON('/api/config/tutor', { enabled: value === '1' });
-    location.reload();
   } catch (err) {
     alert('设置失败：' + err.message);
   }
