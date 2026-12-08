@@ -38,13 +38,21 @@ def log_gate(session_id: int, decision: str, reason: str) -> int:
 
 
 print("① gate.bypass 返回不拦的 Decision，reason 进封闭枚举")
+# 先切到**非默认**档再调 bypass：默认 medium 与 Decision 的默认值相同，
+# 断言「strictness 来自配置」会恒真（把 bypass 改成不读 cfg 也全过）。
+store.set_config(conn, gate.KEY_STRICTNESS, "tight")
 d = gate.bypass(conn, "qa_mode")
 harness.check("不拦", d.matched is False)
 harness.check("reason=qa_mode", d.reason == "qa_mode", d.reason)
 harness.check("qa_mode 在 REASONS 里", "qa_mode" in gate.REASONS, str(gate.REASONS))
 harness.check("没有 cards", d.cards == [], str(d.cards))
-harness.check("strictness 来自真实配置（不是写死的默认）",
-              d.strictness == gate.load_config(conn)[0].strictness, d.strictness)
+harness.check("strictness 跟着配置走（tight，不是写死的默认）",
+              d.strictness == "tight", d.strictness)
+harness.check("node_cover 取 tight 档的覆盖阈值（不是 Decision 默认的 0.5）",
+              d.node_cover == gate.STRICTNESS_LEVELS["tight"][0], str(d.node_cover))
+harness.check("idf_floor 取 tight 档的 IDF 门槛（不是 Decision 默认的 2.0）",
+              d.idf_floor == gate.STRICTNESS_LEVELS["tight"][1], str(d.idf_floor))
+store.set_config(conn, gate.KEY_STRICTNESS, "medium")   # 复位，别污染后续段落
 
 print("①b gate_uses 不把 qa_mode 算成「闸门跑过」")
 sid1 = store.create_session(conn, mid, title="指标口径")
