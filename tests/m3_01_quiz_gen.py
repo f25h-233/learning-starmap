@@ -155,4 +155,4 @@ check("编造来源 → QuizError", raises(quiz.QuizError, lambda: quiz.generate
 check("⑦ 之后仍不留半份测验",
       db.scalar(conn, "SELECT COUNT(*) FROM quiz WHERE session_id = ?", (sess,), 0) == n_quiz_before_7)
 
-harness.finish("m3_01_quiz_gen")
+raise SystemExit(harness.finish("m3_01_quiz_gen"))
