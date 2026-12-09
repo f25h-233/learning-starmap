@@ -41,6 +41,7 @@ DEFAULT_TOKEN_BUDGETS: dict[str, int] = {
     "extract_self": 8000,
     "digest": 4000,
     "receipt": 2400,
+    "quiz_gen": 16000,
     "grade": 8000,
 }
 DEFAULT_TOKEN_BUDGET = 16000

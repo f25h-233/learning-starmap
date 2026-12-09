@@ -692,6 +692,118 @@ def add_evidence(
 
 
 # ══════════════════════════════════════════════════════════════════
+# 测验（M3）
+# ══════════════════════════════════════════════════════════════════
+
+QUIZ_ITEM_WRITABLE = (
+    "status", "answer_text", "answer_image", "grade", "judged_json",
+    "answered_at", "evidence_id",
+)
+
+
+def insert_quiz(conn, values: dict) -> int:
+    now = utcnow()
+    payload = {
+        "subject_id": values.get("subject_id"),
+        "session_id": values.get("session_id"),
+        "title": values.get("title"),
+        "mode": values.get("mode", "practice"),
+        "status": values.get("status", "active"),
+        "created_at": now,
+        "finished_at": values.get("finished_at"),
+    }
+    with conn:
+        return insert(conn, "quiz", payload)
+
+
+def get_quiz(conn, quiz_id: int) -> dict | None:
+    return one(conn, "SELECT * FROM quiz WHERE id = ?", (quiz_id,))
+
+
+def quiz_items(conn, quiz_id: int) -> list[dict]:
+    return rows(
+        conn,
+        "SELECT * FROM quiz_item WHERE quiz_id = ? ORDER BY ord ASC, id ASC",
+        (quiz_id,),
+    )
+
+
+def insert_quiz_item(conn, values: dict) -> int:
+    payload = {
+        "quiz_id": values["quiz_id"],
+        "problem_id": values.get("problem_id"),
+        "card_id": values.get("card_id"),
+        "node_id": values.get("node_id"),
+        "ord": int(values.get("ord", 0)),
+        "rating": float(values.get("rating", 1200)),
+        "status": values.get("status", "pending"),
+        "answer_text": values.get("answer_text"),
+        "answer_image": values.get("answer_image"),
+        "grade": values.get("grade"),
+        "judged_json": values.get("judged_json"),
+        "evidence_id": values.get("evidence_id"),
+        "created_at": utcnow(),
+        "answered_at": values.get("answered_at"),
+    }
+    with conn:
+        return insert(conn, "quiz_item", payload)
+
+
+def update_quiz_item(conn, item_id: int, values: dict) -> None:
+    """只写白名单列。测验状态机是产品路径，别的列不许被顺手改掉。"""
+    allowed = {k: values[k] for k in QUIZ_ITEM_WRITABLE if k in values}
+    if not allowed:
+        return
+    sets = ", ".join(f'"{k}" = ?' for k in allowed)
+    with conn:
+        conn.execute(
+            f"UPDATE quiz_item SET {sets} WHERE id = ?", (*allowed.values(), item_id)
+        )
+
+
+def update_quiz_status(conn, quiz_id: int, status: str) -> None:
+    with conn:
+        if status == "done":
+            conn.execute(
+                "UPDATE quiz SET status = ?, finished_at = ? WHERE id = ?",
+                (status, utcnow(), quiz_id),
+            )
+        else:
+            conn.execute("UPDATE quiz SET status = ? WHERE id = ?", (status, quiz_id))
+
+
+def problem_pool(
+    conn, subject_id: int, *, after_id: int = 0, limit: int = 20
+) -> list[dict]:
+    """出题素材：已知知识点、非 inbox、节点还活着的 problem。
+
+    **轮转**而不是每次重排：先取游标之后的；用完由调用方（`pick_sources`）
+    用 `after_id=0` 再取一次并去重，从头绕。
+    不做随机——随机在测试里不可预测，而「每次都是同一道题」的抱怨可以用游标解决。
+
+    注意：游标是**过滤**（`p.id > ?`）而不是排序表达式。SQLite 里
+    `ORDER BY (p.id > ?) ASC` 会把 FALSE（即游标行本身和更早的行）排在前面，
+    语义正好反过来；而调用方要的是「这次的游标之后」这批。
+    """
+    return rows(
+        conn,
+        """
+        SELECT p.*, n.title AS node_title, n.kind AS node_kind
+        FROM problem p
+        JOIN node n ON n.id = p.node_id
+        WHERE p.subject_id = ?
+          AND p.node_id IS NOT NULL
+          AND n.status = 'active'
+          AND n.kind <> 'inbox'
+          AND p.id > ?
+        ORDER BY p.id ASC
+        LIMIT ?
+        """,
+        (subject_id, after_id, limit),
+    )
+
+
+# ══════════════════════════════════════════════════════════════════
 # 检索：关键词那一路（FTS5 trigram）
 # ══════════════════════════════════════════════════════════════════
 
