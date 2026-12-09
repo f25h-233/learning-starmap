@@ -80,6 +80,20 @@ extract = '''
 }
 '''
 
+quiz_gen = '''
+{
+  "items": [
+    {
+      "source_problem_id": 1,
+      "stem": "求 ∫(2^x − 3^{2x})/e^x dx",
+      "difficulty": 1,
+      "points": ["合并指数", "套 a^x 公式"],
+      "hint": null
+    }
+  ]
+}
+'''
+
 [task_models]
 default = "mock:mock"
 chat = "mock:mock"
