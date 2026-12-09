@@ -780,3 +780,42 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
   .marker-bar input[type=text] { flex: 1 1 140px; min-width: 120px; font-size: 13px; }
   .marker-bar .btn { flex: 0 0 auto; }
 }
+
+/* ── 测验面板（M3）────────────────────────────────────────── */
+/* 颜色只用半透明灰阶 + 两个语义色，深浅主题下都可读；不引入新变量。 */
+.quiz-panel {
+  margin: 12px 0 16px;
+  padding: 12px 14px;
+  border: 1px solid rgba(127, 127, 127, .3);
+  border-radius: 10px;
+  background: rgba(127, 127, 127, .05);
+}
+.quiz-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; }
+.quiz-title { font-weight: 600; }
+.quiz-meta { font-size: 12px; opacity: .7; margin-left: auto; }
+.quiz-item { padding: 10px 0; border-top: 1px solid rgba(127, 127, 127, .18); }
+.quiz-item:first-of-type { border-top: 0; padding-top: 0; }
+.quiz-stem { line-height: 1.65; margin-bottom: 8px; }
+.quiz-input {
+  width: 100%; box-sizing: border-box; resize: vertical;
+  font: inherit; padding: 8px 10px; border-radius: 8px;
+  border: 1px solid rgba(127, 127, 127, .35);
+  background: transparent; color: inherit;
+}
+.quiz-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+.quiz-attach { cursor: pointer; font-size: 13px; opacity: .8; }
+.quiz-thumb img { max-width: 120px; max-height: 120px; border-radius: 6px; margin-top: 6px; }
+.quiz-points { display: flex; flex-direction: column; gap: 4px; }
+.quiz-point { font-size: 14px; line-height: 1.5; }
+.quiz-point .mark { display: inline-block; width: 1.2em; }
+.quiz-point.hit .mark { color: #2e9e5b; }
+.quiz-point.miss { opacity: .62; }
+.quiz-point.miss .mark { color: #9a9a9a; }
+.quiz-comment { margin-top: 8px; font-size: 14px; line-height: 1.6; opacity: .9; }
+.quiz-unreadable .quiz-comment { opacity: 1; }
+.quiz-tail { margin: 10px 0 0; }
+.quiz-sizes { display: flex; gap: 6px; align-items: center; padding: 6px 0; }
+@media (max-width: 760px) {
+  .quiz-panel { margin: 8px 0 12px; padding: 10px; border-radius: 8px; }
+  .quiz-sizes { flex-wrap: wrap; }
+}

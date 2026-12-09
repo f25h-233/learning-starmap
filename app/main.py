@@ -357,6 +357,7 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
         subject: str | None = None,
         session_id: int | None = None,
         msg: int | None = None,
+        quiz: int | None = None,
         conn=Depends(get_conn),
     ):
         subj = current_subject(conn, subject)
@@ -408,6 +409,10 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
                 just_accepted=just_accepted,
                 digest_preview=digest_svc.preview(conn, session_id),
                 digest_status=digest_svc.status_of(conn, session_id),
+                quiz_state=(
+                    quiz_svc.get_quiz_state(conn, quiz, session_id=session_id)
+                    if quiz is not None else None
+                ),
             ),
         )
 

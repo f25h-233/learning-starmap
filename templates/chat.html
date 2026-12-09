@@ -119,6 +119,75 @@
         <p class="muted">学的过程会自己长出卡片——答完之后，右边会冒出本场线索，点「记下」它就长在树上了。</p>
       </div>
       {% endif %}
+      {% if quiz_state %}
+      <section class="quiz-panel" id="quiz-panel" data-quiz-id="{{ quiz_state.quiz.id }}">
+        <div class="quiz-head">
+          <span class="quiz-title">{{ quiz_state.quiz.title or '小测' }}</span>
+          <span class="quiz-meta">{{ quiz_state.progress.answered }}/{{ quiz_state.progress.total }} 已作答</span>
+          <a class="linklike" href="/chat?subject={{ subject.slug }}&session_id={{ session.id }}">收起</a>
+        </div>
+        {# 必须用下标：Jinja 的 `x.y` 先查属性再查键，`quiz_state.items` 会拿到 dict.items 方法 #}
+        {% for item in quiz_state['items'] %}
+        <article class="quiz-item" data-item-id="{{ item.id }}" data-status="{{ item.status }}">
+          <div class="quiz-stem">{{ item.stem }}</div>
+          {# 判据是「有没有判分结果」而不是 status：unreadable 时 status 停在
+             answered 但已经有判分内容，按 status 判会把结果藏起来、只剩输入框。 #}
+          {% if not item.judged %}
+          <div class="quiz-answer">
+            <textarea class="quiz-input" rows="3" placeholder="写你的做法，或者拍照上传"></textarea>
+            <div class="quiz-actions">
+              <label class="quiz-attach">＋图<input type="file" accept="image/*" hidden
+                     onchange="quizAttach({{ quiz_state.quiz.id }}, {{ item.id }}, this)"></label>
+              <button class="btn btn-small primary"
+                      onclick="submitQuizAnswer({{ quiz_state.quiz.id }}, {{ item.id }})">交卷</button>
+              <button class="btn btn-small ghost" onclick="focusComposer()">先问一句</button>
+            </div>
+            <div class="quiz-thumb" data-item-id="{{ item.id }}"></div>
+          </div>
+          {% elif item.unreadable %}
+          <div class="quiz-result quiz-unreadable">
+            <div class="quiz-comment">{{ item.judged.comment or '这张图上有几步看不清，可能是我看错了。' }}</div>
+            {# 看不清不算做错，也不锁死：直接把作答表单再给一次。
+               judge_item 只对 judged/disputed 幂等，'answered' 可以重交重判，
+               所以这里不需要新路由、不需要新 JS 函数。 #}
+            <div class="quiz-answer">
+              <textarea class="quiz-input" rows="3" placeholder="重新写一遍，或者换张清楚点的照片"></textarea>
+              <div class="quiz-actions">
+                <label class="quiz-attach">＋图<input type="file" accept="image/*" hidden
+                       onchange="quizAttach({{ quiz_state.quiz.id }}, {{ item.id }}, this)"></label>
+                <button class="btn btn-small primary"
+                        onclick="submitQuizAnswer({{ quiz_state.quiz.id }}, {{ item.id }})">再交一次</button>
+                <button class="btn btn-small ghost" onclick="focusComposer()">先问一句</button>
+              </div>
+              <div class="quiz-thumb" data-item-id="{{ item.id }}"></div>
+            </div>
+          </div>
+          {% else %}
+          <div class="quiz-result">
+            <div class="quiz-points">
+              {% for p in item.judged.points %}
+              <div class="quiz-point {{ 'hit' if p.hit else 'miss' }}">
+                <span class="mark">{{ '✓' if p.hit else '·' }}</span>{{ p.note or p.point }}
+              </div>
+              {% endfor %}
+            </div>
+            {% if item.judged.comment %}<div class="quiz-comment">{{ item.judged.comment }}</div>{% endif %}
+            <div class="quiz-actions">
+              {% if item.status == 'disputed' %}
+              <span class="small muted">已标记复议，这道题不计入掌握</span>
+              {% else %}
+              <button class="btn btn-small ghost"
+                      onclick="disputeQuizItem({{ quiz_state.quiz.id }}, {{ item.id }})">复议</button>
+              {% endif %}
+              <button class="btn btn-small ghost" onclick="focusComposer()">再问一句</button>
+            </div>
+          </div>
+          {% endif %}
+        </article>
+        {% endfor %}
+        <p class="quiz-tail muted small">想先问一句？直接在上面输入就好，测验不会拦你。</p>
+      </section>
+      {% endif %}
     </div>
 
     <form class="composer" id="composer">
@@ -127,6 +196,15 @@
                 data-mode="qa" onclick="setChatMode('qa')">答疑</button>
         <button type="button" class="mode-opt{{ ' active' if chat_mode == 'tutor' else '' }}"
                 data-mode="tutor" onclick="setChatMode('tutor')">专家</button>
+      </div>
+      <div class="quiz-sizes" id="quiz-sizes" hidden>
+        <span class="small muted">出几道？</span>
+        <button type="button" class="btn btn-small" data-quiz-size="1"
+                onclick="startQuiz(1)">1</button>
+        <button type="button" class="btn btn-small" data-quiz-size="3"
+                onclick="startQuiz(3)">3</button>
+        <button type="button" class="btn btn-small" data-quiz-size="5"
+                onclick="startQuiz(5)">5</button>
       </div>
       <div class="marker-bar" id="marker-bar" hidden>
         <span class="marker-status" id="marker-status"></span>
@@ -144,6 +222,8 @@
             <path fill="currentColor" d="M3 17.25V21h3.75L17.8 9.94l-3.74-3.75L3 17.25zM20.7 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/>
           </svg>
         </button>
+        <button type="button" class="icon-btn" id="quiz-open" title="测一下" aria-label="测一下"
+                onclick="toggleQuizSizes()"><span aria-hidden="true">测</span></button>
         <textarea name="text" rows="1" placeholder="问点什么…"></textarea>
         <label class="attach" title="附图/拍照" aria-label="附图/拍照">
           <span aria-hidden="true">+</span>
@@ -254,6 +334,7 @@
 {% block scripts %}
 <script>
   window.STARMAP_SESSION_ID = {{ session.id }};
+  window.STARMAP_SUBJECT_ID = {{ subject.id }};
   window.STARMAP_DRAFT_COUNT = {{ drafts | length }};
   window.STARMAP_NEW_COUNT = {{ just_accepted | length }};
   window.STARMAP_FOCUS_MSG = {{ focus_message_id | tojson }};
