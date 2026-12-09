@@ -169,6 +169,7 @@ class QuizCreateIn(BaseModel):
     subject_id: int | None = None
     n: int = 3
     request_text: str = ""
+    session_id: int | None = None
 
 
 class QuizAnswerIn(BaseModel):
@@ -1037,9 +1038,20 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
             if not subjects:
                 raise HTTPException(500, "没有任何学科")
             subject_id = int(subjects[0]["id"])
-        # 挂到一个当前活着的会话上：没有就新建（和 /chat 的行为一致）
-        sessions = store.list_sessions(conn, subject_id)
-        session_id = int(sessions[0]["id"]) if sessions else store.create_session(conn, subject_id)
+        # 优先挂到页面当前所在的会话（前端会传）。只有没传或该会话不属于本学科时，
+        # 才回落到「最新会话 / 新建」——否则在旧会话里点测验，面板会因为越权检查而
+        # 静默不渲染（controller 取证：startQuiz 原样只发 subject_id + n）。
+        session_id = payload.session_id
+        if session_id is not None:
+            owned = store.one(
+                conn, "SELECT id FROM session WHERE id = ? AND subject_id = ?",
+                (int(session_id), subject_id),
+            )
+            if owned is None:
+                session_id = None
+        if session_id is None:
+            sessions = store.list_sessions(conn, subject_id)
+            session_id = int(sessions[0]["id"]) if sessions else store.create_session(conn, subject_id)
         try:
             return {"ok": True, **quiz_svc.generate(
                 conn, settings, subject_id=subject_id, session_id=session_id,

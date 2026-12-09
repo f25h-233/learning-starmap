@@ -115,4 +115,33 @@ check("⑧ 查询 200", r_g.status_code == 200, str(r_g.status_code))
 check("message 表零新增（GC43）",
       db.scalar(conn, "SELECT COUNT(*) FROM message", (), 0) == m_before)
 
+# ⑨ session_id 归属：传了本学科会话就挂它；传别的学科会话则回落
+# ⚠️ 与原 brief 的差异：brief 的夹具里 sid 只有一个会话，`list_sessions()[0]` 恰好
+#    就是 `cur`，第一条断言在旧实现下也恒真（空守卫）。这里先把一个「更新的会话」
+#    顶到最前（updated_at +1h），让回落目标 ≠ `cur`，断言才真的能变红。断言本身不变。
+newer_sess = store.create_session(conn, sid, title="更新的会话")
+conn.execute("UPDATE session SET updated_at = ? WHERE id = ?",
+             (db.utcnow_offset(1), newer_sess))
+conn.commit()
+cur = db.scalar(conn, "SELECT id FROM session WHERE subject_id = ? ORDER BY id LIMIT 1", (sid,))
+# 两次 create 各自推进游标，静态 mock 的 source_problem_id 会过期 → 每次现取单题重设
+src9 = quiz.pick_sources(conn, sid, 1)
+harness.set_mock_response(settings, "quiz_gen", json.dumps({"items": [
+    {"source_problem_id": src9[0]["id"], "stem": "⑨ 单题变式：换数值后的同类题",
+     "difficulty": 1, "points": ["要点甲"], "hint": None}
+]}))
+r_s = client.post("/api/quiz/create", json={"subject_id": sid, "n": 1, "session_id": cur})
+check("⑨ create 200", r_s.status_code == 200)
+check("⑨ 挂到指定会话",
+      db.scalar(conn, "SELECT session_id FROM quiz WHERE id = ?", (r_s.json()["quiz_id"],)) == cur)
+other_sess = store.create_session(conn, thin_sid)
+src9b = quiz.pick_sources(conn, sid, 1)
+harness.set_mock_response(settings, "quiz_gen", json.dumps({"items": [
+    {"source_problem_id": src9b[0]["id"], "stem": "⑨ 单题变式：再换一次数值",
+     "difficulty": 1, "points": ["要点甲"], "hint": None}
+]}))
+r_o = client.post("/api/quiz/create", json={"subject_id": sid, "n": 1, "session_id": other_sess})
+check("⑨ 别的学科会话被拒（回落）",
+      db.scalar(conn, "SELECT session_id FROM quiz WHERE id = ?", (r_o.json()["quiz_id"],)) != other_sess)
+
 raise SystemExit(harness.finish("m3_03_routes"))

@@ -40,6 +40,7 @@ async function setChatMode(mode) {
 // 测验不是聊天：它走自己的四条路由，**不写 message 表**。输入框永远可用，
 // 「不会」的时候直接在上面问，比对着空题面发呆强。
 let quizBusy = false;
+const quizJudging = new Set();  // 正在判分的 itemId：防双击并发两次模型调用
 const quizImages = new Map();   // itemId -> [path, ...]
 
 function toggleQuizSizes() {
@@ -60,7 +61,9 @@ async function startQuiz(n) {
   setHint('出题中…');
   try {
     const subjectId = window.STARMAP_SUBJECT_ID || null;
-    const data = await postJSON('/api/quiz/create', { subject_id: subjectId, n });
+    const data = await postJSON('/api/quiz/create', {
+      subject_id: subjectId, n, session_id: window.STARMAP_SESSION_ID || null,
+    });
     const url = new URL(window.location.href);
     url.searchParams.set('quiz', data.quiz_id);
     window.location.href = url.toString();
@@ -104,10 +107,15 @@ async function quizAttach(quizId, itemId, input) {
 }
 
 async function submitQuizAnswer(quizId, itemId) {
-  const box = document.querySelector('.quiz-item[data-item-id="' + itemId + '"] .quiz-input');
+  if (quizJudging.has(itemId)) return;           // 防重入：判分要调真模型，等不及会双击
+  const item = document.querySelector('.quiz-item[data-item-id="' + itemId + '"]');
+  const box = item ? item.querySelector('.quiz-input') : null;
   const text = box ? box.value.trim() : '';
   const paths = quizImages.get(itemId) || [];
   if (!text && !paths.length) { setHint('先写两句，或者拍张照', true); return; }
+  quizJudging.add(itemId);
+  const btn = item ? item.querySelector('.quiz-actions button.primary') : null;
+  if (btn) { btn.disabled = true; btn.dataset.idleText = btn.textContent; btn.textContent = '判分中…'; }
   try {
     setHint('判分中…');
     const res = await postJSON('/api/quiz/' + quizId + '/items/' + itemId + '/answer',
@@ -116,6 +124,10 @@ async function submitQuizAnswer(quizId, itemId) {
     setHint('');
   } catch (err) {
     setHint('判分失败：' + err.message, true);
+  } finally {
+    // unreadable 分支不会移除表单，按钮还在；正常判分分支表单已被删，复位无副作用。
+    quizJudging.delete(itemId);
+    if (btn) { btn.disabled = false; btn.textContent = btn.dataset.idleText || '交卷'; }
   }
 }
 
@@ -139,9 +151,28 @@ async function disputeQuizItem(quizId, itemId) {
 function renderQuizItem(quizId, itemId, judged) {
   const item = document.querySelector('.quiz-item[data-item-id="' + itemId + '"]');
   if (!item) return;
+
+  // already（二次提交）或 unreadable（看不清）：**不动作答区**，只提示。
+  // unreadable 时服务端 grade=NULL、status 留 answered，本意就是让他重交；
+  // 删掉表单再给「复议」会既丢功能又撞 400（controller 取证）。
+  if (judged.already || judged.unreadable) {
+    const tip = document.createElement('div');
+    tip.className = 'quiz-comment';
+    tip.textContent = judged.already
+      ? '这道题已经判过了。'
+      : (judged.comment || '这张图上有几步看不清，可能是我看错了。换一张或补两句话再交一次。');
+    item.appendChild(tip);
+    if (judged.unreadable) {
+      const box = item.querySelector('.quiz-input');
+      if (box) box.focus();
+      // 旧图就是看不清的那张：清掉，重交时别把它再送一遍（D-D 重交语义）
+      quizImages.delete(itemId);
+    }
+    return;
+  }
+
   const answer = item.querySelector('.quiz-answer');
   if (answer) answer.remove();
-
   const block = document.createElement('div');
   block.className = 'quiz-result';
 
@@ -180,6 +211,7 @@ function renderQuizItem(quizId, itemId, judged) {
 
   item.appendChild(block);
   item.dataset.status = 'judged';
+  quizImages.delete(itemId);   // 判分已落库，缓存的旧图不再有意义
   renderMath(block);   // 必须在插入 DOM 之后：querySelectorAll 只查后代（老坑）
 }
 

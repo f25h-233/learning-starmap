@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -24,5 +25,15 @@ check("不写判决词（GC44）",
 check("发起后 URL 带 quiz 参数", "searchParams.set('quiz'" in js)
 check("CSS 有 quiz-panel", ".quiz-panel" in css)
 check("CSS 有 quiz-point.hit / .miss", ".quiz-point" in css and ".hit" in css)
+
+# 集成缺口守卫（M3 fix wave）
+check("startQuiz 传 session_id", "session_id: window.STARMAP_SESSION_ID" in js)
+check("renderQuizItem 有 unreadable 分支", "judged.unreadable" in js)
+check("renderQuizItem 有 already 分支", "judged.already" in js)
+# 作者样式的 display 会盖掉 UA 的 [hidden]，必须有一条独立的隐藏规则
+check("quiz-sizes 的 [hidden] 真的藏得住",
+      re.search(r"\.quiz-sizes\[hidden\]\s*\{[^}]*display:\s*none", css) is not None)
+check("交卷有防重入", "quizJudging" in js)
+check("判分后清理图片缓存", "quizImages.delete" in js)
 
 raise SystemExit(finish("m3_06_js"))

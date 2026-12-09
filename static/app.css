@@ -796,6 +796,8 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
 .quiz-item { padding: 10px 0; border-top: 1px solid rgba(127, 127, 127, .18); }
 .quiz-item:first-of-type { border-top: 0; padding-top: 0; }
 .quiz-stem { line-height: 1.65; margin-bottom: 8px; }
+.quiz-answer { display: flex; flex-direction: column; gap: 2px; }
+.quiz-result { display: flex; flex-direction: column; gap: 2px; }
 .quiz-input {
   width: 100%; box-sizing: border-box; resize: vertical;
   font: inherit; padding: 8px 10px; border-radius: 8px;
@@ -815,6 +817,7 @@ code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-siz
 .quiz-unreadable .quiz-comment { opacity: 1; }
 .quiz-tail { margin: 10px 0 0; }
 .quiz-sizes { display: flex; gap: 6px; align-items: center; padding: 6px 0; }
+.quiz-sizes[hidden] { display: none; }   /* 作者样式的 display 会盖掉 UA 的 [hidden]，必须显式补 */
 @media (max-width: 760px) {
   .quiz-panel { margin: 8px 0 12px; padding: 10px; border-radius: 8px; }
   .quiz-sizes { flex-wrap: wrap; }
