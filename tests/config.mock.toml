@@ -94,6 +94,15 @@ quiz_gen = '''
 }
 '''
 
+grade = '''
+{
+  "points": [{"point": "写出待定式", "hit": true, "note": "三项都写了"}],
+  "alt_correct": false,
+  "unreadable": false,
+  "comment": "路子对。"
+}
+'''
+
 [task_models]
 default = "mock:mock"
 chat = "mock:mock"

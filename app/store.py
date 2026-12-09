@@ -691,6 +691,21 @@ def add_evidence(
         )
 
 
+def update_evidence_grade(conn, evidence_id: int, *, grade: float | None,
+                          grade_kind: str) -> None:
+    """复议专用：改写一条 evidence 的评分。**自带事务**。
+
+    不能直接用 `db.update`：它不开事务（`db.py:164`），而复议要同时改
+    `evidence` 与 `quiz_item` 两张表——两次独立提交会在半失败时留下
+    「证据已撤、题目仍显示已判」的不一致。
+    """
+    with conn:
+        conn.execute(
+            "UPDATE evidence SET grade = ?, grade_kind = ? WHERE id = ?",
+            (grade, grade_kind, evidence_id),
+        )
+
+
 # ══════════════════════════════════════════════════════════════════
 # 测验（M3）
 # ══════════════════════════════════════════════════════════════════

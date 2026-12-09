@@ -201,3 +201,183 @@ def generate(conn, settings, *, subject_id: int, session_id: int, n: int,
         last_source = max(last_source, int(src["id"]))
     _advance_cursor(conn, last_source)
     return {"quiz_id": quiz_id, "items": items}
+
+
+# ══════════════════════════════════════════════════════════════════
+# 判分与复议（M3-T3）
+# ══════════════════════════════════════════════════════════════════
+
+
+def _validate_judgement(data: Any) -> None:
+    if not isinstance(data, dict):
+        raise ValueError("判分输出必须是对象")
+    points = data.get("points")
+    if not isinstance(points, list) or not points:
+        raise ValueError("points 必须是非空数组")
+    for idx, p in enumerate(points):
+        if not isinstance(p, dict):
+            raise ValueError(f"第 {idx + 1} 个要点不是对象")
+        if not isinstance(p.get("hit"), bool):
+            raise ValueError(f"第 {idx + 1} 个要点的 hit 必须是 true/false")
+    for key in ("alt_correct", "unreadable"):
+        if not isinstance(data.get(key), bool):
+            data[key] = False     # 缺省按 False 收，显式补上，别让下游 KeyError
+    if not isinstance(data.get("comment"), str):
+        data["comment"] = ""
+
+
+def judge_item(conn, settings, *, quiz_id: int, item_id: int,
+               answer_text: str, image_paths: list[str] | None = None) -> dict:
+    text = (answer_text or "").strip()
+    paths = [p for p in (image_paths or []) if p]
+    if not text and not paths:
+        raise QuizError("答案还是空的")
+    item = store.one(conn, "SELECT * FROM quiz_item WHERE id = ? AND quiz_id = ?", (item_id, quiz_id))
+    if item is None:
+        raise QuizError("这道题不在本份测验里")
+    if item["status"] in ("judged", "disputed"):
+        return {"already": True, "item_id": item_id, "status": item["status"],
+                "evidence_id": item.get("evidence_id")}
+    slot = json.loads(item.get("judged_json") or "{}")
+    points = slot.get("points") or []
+    problem = store.one(conn, "SELECT * FROM problem WHERE id = ?", (item.get("problem_id"),)) or {}
+    from .chat import _history_image_part   # 循环导入：chat 已 import 本模块的兄弟
+    # ⚠️ `/api/images` 返回的是**绝对路径**（main.py:1228），而 `_history_image_part`
+    # 只认 `/media/<name>` 或**纯文件名**（chat.py:113-115）——直接把绝对路径丢进去
+    # 会返回 None，图被**静默丢弃**，看图判分就成了空转。所以先统一成文件名。
+    media_names = [n for n in (_media_name(p) for p in paths) if n]
+    parts = [p for p in (_history_image_part("/media/" + n, settings) for n in media_names) if p]
+    prompt = prompts.render("quiz_judge", stem=problem.get("stem") or "",
+                            points="\n".join(f"- {p}" for p in points),
+                            answer=text or "（只交了照片，没有文字）")
+    content: Any = [{"type": "text", "text": prompt}, *parts] if parts else prompt
+    try:
+        data, _ = complete_json("grade", [{"role": "user", "content": content}], settings,
+                                validate=_validate_judgement,
+                                max_tokens=settings.token_budget("grade"),
+                                temperature=0.2, conn=conn, session_id=problem.get("session_id"))
+    except LLMError as exc:
+        # 同 generate()：complete_json 重试一次仍不合格时抛 LLMError，上层统一成 QuizError。
+        # **绝不在判分失败时给 0 分**——那会把「模型没给出可用输出」记成「他答错了」（GC7）。
+        raise QuizError(f"判分没能给出可用结果：{exc}") from exc
+
+    # ── 折分（unreadable 见 GC7：看不清 ≠ 做错）──────────────────────
+    if data.get("unreadable"):
+        # 看不清 ≠ 做错（与 GC7 同一条纪律）。整份不折分：grade 为 NULL，
+        # status 留在 'answered'（可重交或复议），evidence 仍写一行供事后查判分质量。
+        grade, grade_kind, status = None, "none", "answered"
+    else:
+        hits = sum(1 for p in data["points"] if p.get("hit"))
+        grade = hits / len(data["points"])
+        if data.get("alt_correct"):
+            grade = max(grade, 0.6)   # GC45：别的正确解法不许被判死
+        grade_kind = "binary" if grade in (0.0, 1.0) else "partial"
+        status = "judged"
+
+    judged = {
+        "points": data["points"],
+        "comment": data.get("comment") or "",
+        "alt_correct": bool(data.get("alt_correct")),
+        "unreadable": bool(data.get("unreadable")),
+    }
+    slot_out = {**slot, "judged": judged}     # 保留 points/hint，补上判分结果
+
+    evidence_id = store.add_evidence(
+        conn, "quiz_answer",
+        card_id=item.get("card_id"),
+        problem_id=item.get("problem_id"),
+        node_id=item.get("node_id"),
+        session_id=problem.get("session_id"),
+        message_id=None,                      # GC43：测验不写 message，也就没有 message_id
+        grade=grade,
+        grade_kind=grade_kind,
+        detail=json.dumps(judged, ensure_ascii=False)[:2000],
+    )
+    store.update_quiz_item(conn, item_id, {
+        "status": status,
+        "answer_text": text or None,
+        "answer_image": (("/media/" + media_names[0]) if media_names else None),
+        "grade": grade,
+        "judged_json": json.dumps(slot_out, ensure_ascii=False),
+        "answered_at": store.utcnow(),
+        "evidence_id": evidence_id,
+    })
+    return {
+        "item_id": item_id, "status": status, "grade": grade, "grade_kind": grade_kind,
+        "points": data["points"], "alt_correct": bool(data.get("alt_correct")),
+        "unreadable": bool(data.get("unreadable")),
+        "comment": judged["comment"], "evidence_id": evidence_id,
+    }
+
+
+def dispute_item(conn, quiz_id: int, item_id: int) -> dict:
+    """一键复议：status → disputed，evidence 的 grade 归 NULL、grade_kind='disputed'。
+
+    **必须把 grade 改成 NULL 而不是 0**（GC7）：复议的语义是「这次的评分不作数」，
+    不是「判成 0 分」。写成 0 会让 M4 的 FSRS 把「我怀疑它判错了」算成一次失败提取。
+    """
+    item = store.one(conn, "SELECT * FROM quiz_item WHERE id = ? AND quiz_id = ?",
+                     (item_id, quiz_id))
+    if item is None:
+        raise QuizError("这道题不在本份测验里")
+    if item["status"] == "disputed":
+        return {"already": True, "item_id": item_id, "status": "disputed",
+                "evidence_id": item.get("evidence_id")}
+    if item["status"] != "judged":
+        raise QuizError("这道题还没有判分结果，没有可复议的内容")
+
+    evidence_id = item.get("evidence_id")
+    if evidence_id is not None:
+        store.update_evidence_grade(conn, int(evidence_id), grade=None, grade_kind="disputed")
+
+    slot = json.loads(item.get("judged_json") or "{}")
+    judged = dict(slot.get("judged") or {})
+    judged["disputed"] = True
+    slot["judged"] = judged
+    store.update_quiz_item(conn, item_id, {
+        "status": "disputed",
+        "grade": None,
+        "judged_json": json.dumps(slot, ensure_ascii=False),
+    })
+    return {"item_id": item_id, "status": "disputed", "grade": None,
+            "grade_kind": "disputed", "evidence_id": evidence_id}
+
+
+def get_quiz_state(conn, quiz_id: int, *, session_id: int | None = None) -> dict | None:
+    """面板渲染用的完整状态。**T5 只认这个函数**，不要自己去查表。"""
+    quiz = store.get_quiz(conn, quiz_id)
+    if quiz is None:
+        return None
+    if session_id is not None and quiz.get("session_id") != session_id:
+        return None                        # 越权：不泄露别的会话的题目
+
+    items: list[dict] = []
+    for row in store.quiz_items(conn, quiz_id):
+        item = dict(row)
+        raw = item.pop("judged_json", None)    # 原始槽结构不外泄给前端
+        try:
+            slot = json.loads(raw or "{}")
+        except Exception:
+            slot = {}
+        judged = slot.get("judged")
+        problem = store.one(conn, "SELECT stem FROM problem WHERE id = ?",
+                            (item.get("problem_id"),)) or {}
+        item["stem"] = problem.get("stem") or ""
+        item["judged"] = judged
+        item["unreadable"] = bool((judged or {}).get("unreadable"))
+        items.append(item)
+    return {"quiz": quiz, "items": items, "progress": quiz_progress(items)}
+
+
+def quiz_progress(items: list[dict]) -> dict:
+    """`avg` **只算 judged 且未 disputed** 的题——spec §8.3 出口 3。
+
+    `answered` 数「交过答案的」，含 `unreadable` 留在 `answered` 那批。
+    """
+    total = len(items)
+    answered = sum(1 for i in items if i.get("status") in ("answered", "judged", "disputed"))
+    disputed = sum(1 for i in items if i.get("status") == "disputed")
+    scored = [i["grade"] for i in items
+              if i.get("status") == "judged" and i.get("grade") is not None]
+    avg = round(sum(scored) / len(scored), 4) if scored else None
+    return {"answered": answered, "total": total, "disputed": disputed, "avg": avg}
