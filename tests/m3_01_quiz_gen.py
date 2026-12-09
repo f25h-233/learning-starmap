@@ -186,4 +186,25 @@ harness.set_mock_response(settings, "extract", json.dumps({
 res_x = cards_svc.extract_from_turn(conn, settings, sess)
 check("坏题干不建 problem 行（M3-1）", res_x.get("problem_id") is None)
 
+# ⑪ 源题跨节点：真实库里同节点连号时，pick_sources 也要跨节点
+#    造一个「前 6 条全在同一节点、第 7-9 条在另外两个节点」的学科
+dense_sid = store.ensure_subject(conn, "m3-dense", "连号源题")
+dense_a = store.insert_node(conn, dense_sid, "A 节点")
+dense_b = store.insert_node(conn, dense_sid, "B 节点")
+dense_c = store.insert_node(conn, dense_sid, "C 节点")
+for i in range(6):
+    store.insert_problem(conn, {"subject_id": dense_sid, "node_id": dense_a,
+                                "stem": f"A 节点的第 {i + 1} 道题，题干够长可判",
+                                "origin": "session"})
+store.insert_problem(conn, {"subject_id": dense_sid, "node_id": dense_b,
+                            "stem": "B 节点的一道题，题干也够长", "origin": "session"})
+store.insert_problem(conn, {"subject_id": dense_sid, "node_id": dense_c,
+                            "stem": "C 节点的一道题，题干也够长", "origin": "session"})
+picked = quiz.pick_sources(conn, dense_sid, 3)
+check("⑪ 连号同节点也不全挤在一处",
+      len({int(p["node_id"]) for p in picked}) >= 2,
+      f"实际节点 {[int(p['node_id']) for p in picked]}")
+check("⑪ A 节点只取了一条",
+      sum(1 for p in picked if int(p["node_id"]) == dense_a) == 1)
+
 raise SystemExit(harness.finish("m3_01_quiz_gen"))

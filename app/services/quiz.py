@@ -89,14 +89,47 @@ def _advance_cursor(conn, problem_id: int) -> None:
 
 
 def pick_sources(conn, subject_id: int, n: int) -> list[dict]:
-    """取 n 条可用源题。先取游标之后的，不够再从头补（轮转）。"""
-    usable = [p for p in store.problem_pool(conn, subject_id, after_id=_cursor(conn), limit=max(n * 4, 20))
-              if is_usable_stem(p.get("stem"))]
-    if len(usable) < n:
-        seen = {p["id"] for p in usable}
-        usable += [p for p in store.problem_pool(conn, subject_id, after_id=0, limit=max(n * 4, 20))
-                   if p["id"] not in seen and is_usable_stem(p.get("stem"))]
-    return usable[:n]
+    """取 n 条可用源题，**按节点轮转**（round-robin）。
+
+    为什么不是「按 id 顺序取前 n 条」：真实库里同一节点的 problem 常常连号
+    （math 学科前 6 条全在「洛必达法则」），顺序取会让源题全同节点，模型照着
+    出的变式也全同节点 → `_validate_generation` 的 min_nodes 必然打回 →
+    重试一次仍坏 → 502。**喂给模型的输入不跨节点，就不能要求它的输出跨节点**
+    （2026-12-09 真实库冒烟实测）。
+    """
+    cursor = _cursor(conn)
+    seen: set[int] = set()
+    by_node: dict[int, list[dict]] = {}
+    order: list[int] = []
+
+    for pool in (
+        store.problem_pool(conn, subject_id, after_id=cursor, limit=max(n * 8, 40)),
+        store.problem_pool(conn, subject_id, after_id=0, limit=max(n * 8, 40)),
+    ):
+        for p in pool:
+            pid = int(p["id"])
+            if pid in seen or not is_usable_stem(p.get("stem")):
+                continue
+            seen.add(pid)
+            node = int(p["node_id"])
+            if node not in by_node:
+                by_node[node] = []
+                order.append(node)
+            by_node[node].append(p)
+
+    picked: list[dict] = []
+    depth = 0
+    while len(picked) < n:
+        added = False
+        for node in order:
+            bucket = by_node[node]
+            if depth < len(bucket) and len(picked) < n:
+                picked.append(bucket[depth])
+                added = True
+        if not added:
+            break
+        depth += 1
+    return picked
 
 
 def _format_sources(sources: list[dict]) -> str:
@@ -149,6 +182,14 @@ def generate(conn, settings, *, subject_id: int, session_id: int, n: int,
             "再聊几轮、多栽几次，题就攒出来了。"
         )
     min_nodes = min(2, n)          # R-M3-1
+    # 源题本身若不够跨节点，模型再怎么变式也过不了 min_nodes 校验——
+    # 与其白跑两次再报「模型没出合格的题」，不如直接说清是素材的问题。
+    src_nodes = {int(s["node_id"]) for s in sources}
+    if len(src_nodes) < min_nodes:
+        raise QuizError(
+            f"这次能用的 {len(sources)} 道源题只覆盖 {len(src_nodes)} 个知识点，"
+            f"凑不出一份跨 {min_nodes} 个知识点的小测。换个学科试试，或者先多聊几轮。"
+        )
     subject = store.get_subject(conn, subject_id) or {}   # 已核实：store.py:38，签名为 ref: int | str
     prompt = prompts.render(
         "quiz_gen",
