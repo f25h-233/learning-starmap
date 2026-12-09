@@ -26,6 +26,7 @@ from .services import digest as digest_svc
 from .services import gate as gate_svc
 from .services import indexer as indexer_svc
 from .services import observe as observe_svc
+from .services import quiz as quiz_svc
 from .services import chat as chat_svc
 from .services import chatmode as chatmode_svc
 from .services import materials as materials_svc
@@ -160,6 +161,18 @@ class TurnIn(BaseModel):
     text: str = ""
     extract: bool = True
     mode: str | None = None
+    image_paths: list[str] = Field(default_factory=list)
+
+
+# ⚠️ 必须定义在模块级（理由同 TutorIn：PEP 563）。
+class QuizCreateIn(BaseModel):
+    subject_id: int | None = None
+    n: int = 3
+    request_text: str = ""
+
+
+class QuizAnswerIn(BaseModel):
+    text: str = ""
     image_paths: list[str] = Field(default_factory=list)
 
 
@@ -1005,6 +1018,73 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
         cfg, errors = gate_svc.load_config(conn)
         return {"strictness": cfg.strictness, "node_cover": cfg.node_cover,
                 "idf_floor": cfg.idf_floor, "invalid_keys": errors}
+
+    # ── 测验（M3）：入口在聊天页，但**不写 message 表**（GC43）────────
+    @app.post("/api/quiz/create")
+    def api_quiz_create(payload: QuizCreateIn, conn=Depends(get_conn)):
+        # 非法题量是**请求错误**（400），不是上游失败（502）——别让他以为模型挂了。
+        # （审计发现的矛盾：generate 抛 QuizError、路由统一映射 502，但测试期望 400。）
+        if payload.n not in quiz_svc.QUIZ_SIZES:
+            raise HTTPException(400, f"题量只能是 {'/'.join(map(str, quiz_svc.QUIZ_SIZES))}")
+        subject_id = payload.subject_id
+        if subject_id is None:
+            subjects = store.list_subjects(conn)
+            if not subjects:
+                raise HTTPException(500, "没有任何学科")
+            subject_id = int(subjects[0]["id"])
+        # 挂到一个当前活着的会话上：没有就新建（和 /chat 的行为一致）
+        sessions = store.list_sessions(conn, subject_id)
+        session_id = int(sessions[0]["id"]) if sessions else store.create_session(conn, subject_id)
+        try:
+            return {"ok": True, **quiz_svc.generate(
+                conn, settings, subject_id=subject_id, session_id=session_id,
+                n=payload.n, request_text=payload.request_text.strip(),
+            )}
+        except quiz_svc.QuizError as exc:
+            raise HTTPException(502, f"{exc} 再点一次，或者先去聊两句。") from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(502, f"出题失败：{exc}。再点一次。") from exc
+
+    @app.get("/api/quiz/{quiz_id}")
+    def api_quiz_get(quiz_id: int, conn=Depends(get_conn)):
+        state = quiz_svc.get_quiz_state(conn, quiz_id)
+        if state is None:
+            raise HTTPException(404, "测验不存在")
+        return {"ok": True, **state}
+
+    @app.post("/api/quiz/{quiz_id}/items/{item_id}/answer")
+    def api_quiz_answer(quiz_id: int, item_id: int, payload: QuizAnswerIn,
+                        conn=Depends(get_conn)):
+        # 空答案是**请求错误**（400）；先在这里拦，别让它掉进 judge_item 之后
+        # 与「模型判分失败」共用 502——那会让人以为上游挂了。
+        if not payload.text.strip() and not payload.image_paths:
+            raise HTTPException(400, "答案还是空的")
+        # 题目不存在是 404，同样在调用之前判：judge_item 抛的 QuizError
+        # 语义上是「上游没给出可用结果」，不该混进来。
+        row = store.one(conn, "SELECT id FROM quiz_item WHERE id = ? AND quiz_id = ?",
+                        (item_id, quiz_id))
+        if row is None:
+            raise HTTPException(404, "这道题不在本份测验里")
+        try:
+            return {"ok": True, **quiz_svc.judge_item(
+                conn, settings, quiz_id=quiz_id, item_id=item_id,
+                answer_text=payload.text.strip(),
+                image_paths=payload.image_paths or None,
+            )}
+        except quiz_svc.QuizError as exc:
+            raise HTTPException(502, f"{exc} 再点一次。") from exc
+
+    @app.post("/api/quiz/{quiz_id}/items/{item_id}/dispute")
+    def api_quiz_dispute(quiz_id: int, item_id: int, conn=Depends(get_conn)):
+        row = store.one(conn, "SELECT id FROM quiz_item WHERE id = ? AND quiz_id = ?",
+                        (item_id, quiz_id))
+        if row is None:
+            raise HTTPException(404, "这道题不在本份测验里")
+        try:
+            return {"ok": True, **quiz_svc.dispute_item(conn, quiz_id, item_id)}
+        except quiz_svc.QuizError as exc:
+            # 「还没判分」是用户可纠正的前置条件，不是上游故障。
+            raise HTTPException(400, str(exc)) from exc
 
     # ── 强制出口一键直达（spec §6.7.6）：**不经过模型**，直接驱动状态机 ──
     @app.post("/api/chat/{session_id}/tutor/{action}")

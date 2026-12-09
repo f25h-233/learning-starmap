@@ -174,6 +174,20 @@ def summary(conn, subject_id: int | None = None) -> dict:
         scalar(conn, "SELECT COUNT(*) FROM evidence WHERE kind = 'tutor_verify' AND 1 = 1" + ev_clause,
                ev_params, 0)
     )
+    # ⚠️ 测验两数以**题目**计，不以 evidence 行计。unreadable（看不清）后重交会
+    # 再写一条 evidence（T3 实测：追加式、不删旧行），按 evidence 计数会虚高——
+    # 一个学生答了一题、重交一次，指标却说「答了 2 题」。
+    # 学科过滤走 quiz → session：`quiz_item` 没有 subject_id（同 evidence 的老问题）。
+    qz_clause, qz_params = (
+        (" AND q.session_id IN (SELECT id FROM session WHERE subject_id = ?)", (subject_id,))
+        if subject_id is not None else ("", ())
+    )
+    quiz_answered = int(scalar(
+        conn, "SELECT COUNT(*) FROM quiz_item qi JOIN quiz q ON q.id = qi.quiz_id "
+              "WHERE qi.evidence_id IS NOT NULL" + qz_clause, qz_params, 0))
+    quiz_disputed = int(scalar(
+        conn, "SELECT COUNT(*) FROM quiz_item qi JOIN quiz q ON q.id = qi.quiz_id "
+              "WHERE qi.status = 'disputed'" + qz_clause, qz_params, 0))
     # GC7：`grade IS NULL` ≠ 0 分 ≠ 没通过。三态分开数，绝不把「无法判断」并进 fail
     #（那会让「模型诚实说不知道」看起来像「模型判错了」）。
     tutor_verdicts = {
@@ -206,4 +220,6 @@ def summary(conn, subject_id: int | None = None) -> dict:
                           if gate_open_rate is not None else "—"),
         "tutor_verifies": tutor_verifies,
         "tutor_verdicts": tutor_verdicts,
+        "quiz_answered": quiz_answered,
+        "quiz_disputed": quiz_disputed,
     }
