@@ -36,6 +36,153 @@ async function setChatMode(mode) {
   }
 }
 
+// ── 测验（M3）：出题 / 作答 / 判分 / 复议 ─────────────────────
+// 测验不是聊天：它走自己的四条路由，**不写 message 表**。输入框永远可用，
+// 「不会」的时候直接在上面问，比对着空题面发呆强。
+let quizBusy = false;
+const quizImages = new Map();   // itemId -> [path, ...]
+
+function toggleQuizSizes() {
+  const row = document.getElementById('quiz-sizes');
+  if (row) row.hidden = !row.hidden;
+}
+
+function focusComposer() {
+  const box = document.querySelector('#composer textarea');
+  if (box) box.focus();
+}
+
+async function startQuiz(n) {
+  if (quizBusy) return;
+  quizBusy = true;
+  const row = document.getElementById('quiz-sizes');
+  if (row) row.hidden = true;
+  setHint('出题中…');
+  try {
+    const subjectId = window.STARMAP_SUBJECT_ID || null;
+    const data = await postJSON('/api/quiz/create', { subject_id: subjectId, n });
+    const url = new URL(window.location.href);
+    url.searchParams.set('quiz', data.quiz_id);
+    window.location.href = url.toString();
+  } catch (err) {
+    setHint('出题没成功：' + err.message, true);
+  } finally {
+    quizBusy = false;
+  }
+}
+
+async function quizAttach(quizId, itemId, input) {
+  const file = input && input.files && input.files[0];
+  if (!file) return;
+  try {
+    setHint('传图中…');
+    const prepared = await prepareImage(file);
+    const form = new FormData();
+    form.append('file', prepared, prepared.name || 'answer.jpg');
+    const res = await fetch('/api/images', { method: 'POST', body: form });
+    if (!res.ok) throw new Error(await res.text());
+    const data = await res.json();
+    const list = quizImages.get(itemId) || [];
+    list.push(data.path);
+    quizImages.set(itemId, list);
+    const host = document.querySelector('.quiz-thumb[data-item-id="' + itemId + '"]');
+    // 不用 innerHTML 拼：本仓纪律是 createElement + textContent（app.js:167）。
+    if (host) {
+      host.textContent = '';
+      list.forEach((p) => {
+        const img = document.createElement('img');
+        const name = String(p).split(/[\\/]/).pop();   // 复用 appendUser 的取 basename 写法
+        img.src = '/media/' + name;
+        img.alt = '作答图';
+        host.appendChild(img);
+      });
+    }
+    setHint('');
+  } catch (err) {
+    setHint('图没传上去：' + err.message, true);
+  }
+}
+
+async function submitQuizAnswer(quizId, itemId) {
+  const box = document.querySelector('.quiz-item[data-item-id="' + itemId + '"] .quiz-input');
+  const text = box ? box.value.trim() : '';
+  const paths = quizImages.get(itemId) || [];
+  if (!text && !paths.length) { setHint('先写两句，或者拍张照', true); return; }
+  try {
+    setHint('判分中…');
+    const res = await postJSON('/api/quiz/' + quizId + '/items/' + itemId + '/answer',
+                               { text, image_paths: paths });
+    renderQuizItem(quizId, itemId, res);
+    setHint('');
+  } catch (err) {
+    setHint('判分失败：' + err.message, true);
+  }
+}
+
+async function disputeQuizItem(quizId, itemId) {
+  try {
+    await postJSON('/api/quiz/' + quizId + '/items/' + itemId + '/dispute', {});
+    const item = document.querySelector('.quiz-item[data-item-id="' + itemId + '"]');
+    if (item) item.dataset.status = 'disputed';
+    // 服务端是真相源：重新取一次完整状态，避免前端自己拼判决
+    const url = new URL(window.location.href);
+    url.searchParams.set('quiz', quizId);
+    window.location.href = url.toString();
+  } catch (err) {
+    setHint('复议失败：' + err.message, true);
+  }
+}
+
+// **纯 DOM 构造，不用 innerHTML 拼内容**——`note` / `comment` 是模型输出，
+// 拼进 innerHTML 就是一个注入面。本仓既有代码（`draftCard` / `appendUser`）
+// 全部走 createElement + textContent，这里照办。
+function renderQuizItem(quizId, itemId, judged) {
+  const item = document.querySelector('.quiz-item[data-item-id="' + itemId + '"]');
+  if (!item) return;
+  const answer = item.querySelector('.quiz-answer');
+  if (answer) answer.remove();
+
+  const block = document.createElement('div');
+  block.className = 'quiz-result';
+
+  const points = document.createElement('div');
+  points.className = 'quiz-points';
+  (judged.points || []).forEach((p) => {
+    const row = document.createElement('div');
+    row.className = 'quiz-point ' + (p.hit ? 'hit' : 'miss');
+    const mark = document.createElement('span');
+    mark.className = 'mark';
+    mark.textContent = p.hit ? '✓' : '·';
+    row.append(mark, document.createTextNode(p.note || p.point || ''));
+    points.appendChild(row);
+  });
+  block.appendChild(points);
+
+  if (judged.comment) {
+    const comment = document.createElement('div');
+    comment.className = 'quiz-comment';
+    comment.textContent = judged.comment;
+    block.appendChild(comment);
+  }
+
+  const actions = document.createElement('div');
+  actions.className = 'quiz-actions';
+  const dispute = document.createElement('button');
+  dispute.className = 'btn btn-small ghost';
+  dispute.textContent = '复议';
+  dispute.addEventListener('click', () => disputeQuizItem(quizId, itemId));
+  const ask = document.createElement('button');
+  ask.className = 'btn btn-small ghost';
+  ask.textContent = '再问一句';
+  ask.addEventListener('click', focusComposer);
+  actions.append(dispute, ask);
+  block.appendChild(actions);
+
+  item.appendChild(block);
+  item.dataset.status = 'judged';
+  renderMath(block);   // 必须在插入 DOM 之后：querySelectorAll 只查后代（老坑）
+}
+
 async function renameTheme(themeId) {
   const name = window.prompt('新的主题名');
   if (!name) return;
@@ -199,7 +346,9 @@ function applyInlineMarkdown(el) {
 }
 
 // ── 公式渲染 ─────────────────────────────────────────────
-const MATH_TARGETS = '.msg-body, .field, .summary, .draft-title, .draft-trigger, .node-title, .card-item-head a';
+// `.quiz-stem` / `.quiz-result`：测验面板的题干与判分是模型输出，同样可能带 LaTeX；
+// 不在这里列出来，renderQuizItem 里那次 renderMath 调用就是空转（block 本身不匹配任何目标）。
+const MATH_TARGETS = '.msg-body, .field, .summary, .draft-title, .draft-trigger, .node-title, .card-item-head a, .quiz-stem, .quiz-result';
 
 function renderMath(root) {
   if (typeof renderMathInElement !== 'function') return;
