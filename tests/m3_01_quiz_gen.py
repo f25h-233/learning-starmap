@@ -155,4 +155,35 @@ check("编造来源 → QuizError", raises(quiz.QuizError, lambda: quiz.generate
 check("⑦ 之后仍不留半份测验",
       db.scalar(conn, "SELECT COUNT(*) FROM quiz WHERE session_id = ?", (sess,), 0) == n_quiz_before_7)
 
+# ⑧ difficulty 非法 → 重出一次 → 仍坏 → QuizError，且不留半份测验（Important 1 的回归）
+#    `src[0]` 可能已被 ③/⑤ 的游标推进排除；必须用 `pick_sources` 现取一条——
+#    写死旧 id 会因「source_problem_id 不在候选里」抛 QuizError，让这条断言
+#    对「错的原因」变绿，验不到 difficulty 校验本身。
+bad_src = quiz.pick_sources(conn, sid, 1)
+n_quiz_before_8 = db.scalar(conn, "SELECT COUNT(*) FROM quiz WHERE session_id = ?", (sess,), 0)
+harness.set_mock_response(settings, "quiz_gen", json.dumps({"items": [
+    {"source_problem_id": bad_src[0]["id"], "stem": "难度字段坏掉的题，其余都正常",
+     "difficulty": "medium", "points": ["要点一"], "hint": None},
+]}))
+check("difficulty 非法 → QuizError", raises(quiz.QuizError, lambda: quiz.generate(
+    conn, settings, subject_id=sid, session_id=sess, n=1)))
+check("difficulty 非法不留半份测验",
+      db.scalar(conn, "SELECT COUNT(*) FROM quiz WHERE session_id = ?", (sess,), 0) == n_quiz_before_8)
+
+# ⑨ 非字符串题干不许通过质量门（Minor 1 的回归）
+check("dict 题干拒绝", not quiz.is_usable_stem({"a": 1}))
+check("数字题干拒绝", not quiz.is_usable_stem(12345678))
+
+# ⑩ 抽卡落库前过质量门（spec M3-1 的接线回归）
+from app.services import cards as cards_svc
+store.add_message(conn, sess, "user", "这道题怎么做")
+harness.set_mock_response(settings, "extract", json.dumps({
+    "worth_recording": True, "reason": "测试用",
+    "problem": {"stem": "学生要求重新讲清不定积分的含义", "stuck": "x",
+                "breakthrough": "y", "node_slug": None},
+    "cards": [],
+}))
+res_x = cards_svc.extract_from_turn(conn, settings, sess)
+check("坏题干不建 problem 行（M3-1）", res_x.get("problem_id") is None)
+
 raise SystemExit(harness.finish("m3_01_quiz_gen"))

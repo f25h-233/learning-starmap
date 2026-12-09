@@ -50,7 +50,9 @@ class QuizError(RuntimeError):
 def is_usable_stem(stem: str | None) -> bool:
     """题干能不能拿去出题。**确定性规则，不调模型**——它要在两处生效：
     抽卡落库前（新数据）与出题选源时（存量兜底）。"""
-    text = str(stem or "").strip()   # 模型可能给 dict/list；在 str 上崩比在 .strip 上崩好查
+    if not isinstance(stem, str):
+        return False          # dict/list/int 都不是「题干」，别强转成一个看似合法的字符串
+    text = stem.strip()
     if len(text) < MIN_STEM_CHARS or len(text) > MAX_STEM_CHARS:
         return False
     return not text.startswith(TOPIC_PREFIXES)
@@ -92,7 +94,7 @@ def pick_sources(conn, subject_id: int, n: int) -> list[dict]:
               if is_usable_stem(p.get("stem"))]
     if len(usable) < n:
         seen = {p["id"] for p in usable}
-        usable += [p for p in store.problem_pool(conn, subject_id, after_id=0, limit=n * 4)
+        usable += [p for p in store.problem_pool(conn, subject_id, after_id=0, limit=max(n * 4, 20))
                    if p["id"] not in seen and is_usable_stem(p.get("stem"))]
     return usable[:n]
 
@@ -124,6 +126,10 @@ def _validate_generation(data: Any, sources: list[dict], n: int, min_nodes: int)
             raise ValueError(f"第 {idx + 1} 题的 source_problem_id={src_id!r} 不在候选里")
         if not is_usable_stem(item.get("stem")):
             raise ValueError(f"第 {idx + 1} 题的题干不合格：{item.get('stem')!r}")
+        diff = item.get("difficulty", 1)
+        # bool 是 int 的子类，`True in DIFFICULTY_RATINGS` 会命中 1——先排掉
+        if isinstance(diff, bool) or not isinstance(diff, int) or diff not in DIFFICULTY_RATINGS:
+            raise ValueError(f"第 {idx + 1} 题的 difficulty 必须是 0/1/2，收到 {diff!r}")
         pts = item.get("points")
         if not isinstance(pts, list) or not (MIN_POINTS <= len(pts) <= MAX_POINTS):
             raise ValueError(f"第 {idx + 1} 题的评分要点应为 {MIN_POINTS}–{MAX_POINTS} 条")

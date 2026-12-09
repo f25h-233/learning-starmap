@@ -642,6 +642,9 @@ def extract_from_turn(
     problem_raw = data.get("problem") or {}
     problem_id = None
     stem = clean_text(problem_raw.get("stem"), 1000)
+    from .quiz import is_usable_stem  # noqa: PLC0415  M3-1：不合格的题干不建 problem 行
+    if stem and not is_usable_stem(stem):
+        stem = ""                      # 置空后，下面这个 `if stem:` 才真的不成立
     if stem:
         problem_node = _resolve_node(conn, int(subject_id), problem_raw.get("node_slug"), inbox_id)
         problem_id = store.insert_problem(
