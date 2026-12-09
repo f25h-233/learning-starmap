@@ -106,9 +106,12 @@ m_before = db.scalar(conn, "SELECT COUNT(*) FROM message", (), 0)
 r2 = client.post("/api/quiz/create", json={"subject_id": sid, "n": 3})
 qid2 = r2.json()["quiz_id"]
 iid2 = r2.json()["items"][0]["item_id"]
-client.post(f"/api/quiz/{qid2}/items/{iid2}/answer", json={"text": "整条链路走一遍"})
-client.post(f"/api/quiz/{qid2}/items/{iid2}/dispute")
-client.get(f"/api/quiz/{qid2}")
+r_a = client.post(f"/api/quiz/{qid2}/items/{iid2}/answer", json={"text": "整条链路走一遍"})
+check("⑧ 作答 200", r_a.status_code == 200, str(r_a.status_code))
+r_d = client.post(f"/api/quiz/{qid2}/items/{iid2}/dispute")
+check("⑧ 复议 200", r_d.status_code == 200, str(r_d.status_code))
+r_g = client.get(f"/api/quiz/{qid2}")
+check("⑧ 查询 200", r_g.status_code == 200, str(r_g.status_code))
 check("message 表零新增（GC43）",
       db.scalar(conn, "SELECT COUNT(*) FROM message", (), 0) == m_before)
 
