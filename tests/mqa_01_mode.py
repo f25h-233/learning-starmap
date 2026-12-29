@@ -59,8 +59,10 @@ sid1 = store.create_session(conn, mid, title="指标口径")
 log_gate(sid1, "block", "blocked")
 log_gate(sid1, "pass", "qa_mode")
 log_gate(sid1, "pass", "qa_mode")
+log_gate(sid1, "pass", "teach_mode")     # 教学档同答疑：绕行闸门，不计入 gate_uses
+log_gate(sid1, "pass", "teach_mode")
 summary = observe.summary(conn, mid)
-harness.check("gate_uses 只数真判断过的行（1，不是 3）",
+harness.check("gate_uses 只数真判断过的行（1，不是 5）",
               summary["gate_uses"] == 1, str(summary["gate_uses"]))
 harness.check("gate_blocks 仍是 1（语义不变）",
               summary["gate_blocks"] == 1, str(summary["gate_blocks"]))
@@ -89,6 +91,24 @@ msgs_qa2 = chat_svc.build_messages(conn, settings, sqa, "再问一句",
                                    mode="qa", state_block=fake_block)
 harness.check("答疑档即使传入状态块也不注入",
               "【当前板块】" not in msgs_qa2[-1]["content"], msgs_qa2[-1]["content"][:80])
+
+# 2.2b 教学档：接线与答疑完全相同，唯一区别是提示词
+msgs_teach = chat_svc.build_messages(conn, settings, sqa, "把洛必达再讲一遍", mode="teach")
+harness.check("教学档 system == chat_teach.md",
+              msgs_teach[0]["content"] == prompts.load("chat_teach"),
+              msgs_teach[0]["content"][:60])
+harness.check("教学档 system 与答疑不同（不是复制粘贴到同一个文件）",
+              msgs_teach[0]["content"] != prompts.load("chat_qa"))
+body_teach = msgs_teach[-1]["content"]
+harness.check("教学正文含档位横幅", "【本轮档位】教学" in body_teach, body_teach[:80])
+msgs_teach2 = chat_svc.build_messages(conn, settings, sqa, "再问一句",
+                                      mode="teach", state_block=fake_block)
+harness.check("教学档即使传入状态块也不注入",
+              "【当前板块】" not in msgs_teach2[-1]["content"], msgs_teach2[-1]["content"][:80])
+msgs_t2q = chat_svc.build_messages(conn, settings, st, "切过来",
+                                   mode="teach", prev_mode="tutor")
+harness.check("专家→教学注入一句「直接答」",
+              "直接答" in msgs_t2q[-1]["content"], msgs_t2q[-1]["content"][:120])
 
 # 2.3 专家档：状态块仍在最前，banner 紧随其后（保既有断言 startswith）
 msgs_mix = chat_svc.build_messages(conn, settings, st, "这一轮的问题",
@@ -196,11 +216,31 @@ harness.check("decision=pass / reason=qa_mode",
               grows and grows[0]["decision"] == "pass" and grows[0]["reason"] == "qa_mode",
               str(grows))
 
+# 2.9 教学档：与答疑同一条路，但 reason 必须分开记（否则 gate_uses 把教学轮
+# 误算成「闸门跑过」，校准数据就废了）。同样跑完复位 tutor。
+steach = store.create_session(conn, mid, title="教学闸门")
+chatmode.set_mode(conn, chatmode.MODE_TEACH)
+try:
+    harness.set_mock_response(settings, "chat", "一步一步讲给你听。")
+    client.post(f"/api/chat/{steach}/turn", json={"text": "洛必达怎么用", "extract": False})
+finally:
+    chatmode.set_mode(conn, chatmode.MODE_TUTOR)
+trows = store.rows(conn, "SELECT decision, reason FROM gate_log WHERE session_id = ?", (steach,))
+harness.check("教学轮写了 gate_log", len(trows) == 1, str(trows))
+harness.check("decision=pass / reason=teach_mode（不是 qa_mode）",
+              trows and trows[0]["decision"] == "pass" and trows[0]["reason"] == "teach_mode",
+              str(trows))
+tmeta = store.rows(conn, "SELECT meta_json FROM message WHERE session_id = ? AND role = 'user'",
+                   (steach,))
+harness.check("教学轮 user 消息记了 mode=teach",
+              tmeta and '"mode": "teach"' in (tmeta[0]["meta_json"] or ""),
+              str(tmeta)[:160])
+
 print("③ 路由与请求体")
 g = client.get("/api/config/chat_mode")
 harness.check("GET 返回当前档位与可选值",
               g.status_code == 200 and g.json()["mode"] == "tutor"
-              and g.json()["modes"] == ["qa", "tutor"], g.text[:200])
+              and g.json()["modes"] == ["qa", "teach", "tutor"], g.text[:200])
 p = client.post("/api/config/chat_mode", json={"mode": "qa"})
 harness.check("POST 切到答疑", p.status_code == 200 and p.json()["mode"] == "qa", p.text[:200])
 harness.check("GET 读得到刚写进去的档位",
@@ -263,8 +303,9 @@ ROOT = Path(__file__).resolve().parent.parent
 CHAT_HTML = (ROOT / "templates" / "chat.html").read_text(encoding="utf-8")
 APP_JS = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
 CSS = (ROOT / "static" / "app.css").read_text(encoding="utf-8")
-harness.check("档位排有 qa / tutor 两格",
-              'data-mode="qa"' in CHAT_HTML and 'data-mode="tutor"' in CHAT_HTML, "")
+harness.check("档位排有 qa / teach / tutor 三格",
+              'data-mode="qa"' in CHAT_HTML and 'data-mode="teach"' in CHAT_HTML
+              and 'data-mode="tutor"' in CHAT_HTML, "")
 harness.check("档位排在 composer 里（输入框上方）",
               CHAT_HTML.index('id="mode-row"') > CHAT_HTML.index('id="composer"'), "")
 harness.check("档位排不写在侧栏（「引导」下拉退役）",

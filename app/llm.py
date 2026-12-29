@@ -20,11 +20,16 @@ from typing import Any, Callable
 
 import httpx
 
+from . import transport
 from .config import Provider, Settings
 from .db import utcnow
 
 # 日志里正文截断长度，防止一次大响应把库撑爆
 LOG_TEXT_LIMIT = 100_000
+
+# 连接（DNS/TCP/TLS）最多等多久。竞速 backend 让「其中一个地址黑洞」只花这一份时间，
+# 而不是地址个数 × 这一份。读正文另算（走 timeout 参数），因为生成本来就要几十秒。
+CONNECT_TIMEOUT = 15.0
 
 
 class LLMError(RuntimeError):
@@ -72,7 +77,33 @@ def is_truncated(finish_reason: str | None, tokens_out: int, max_tokens: int) ->
 
 
 class _Transient(Exception):
-    """可重试的一次性故障（超时、连接失败、429、5xx）。"""
+    """可重试的一次性故障：429/5xx，以及**请求还没发出去**的连接阶段失败。
+
+    边界不是洁癖：读超时意味着 prompt 已经送到上游、已经计价，重试就是再付
+    一次钱。odproxy 2026-12 的实测里重试曾吃掉 87% 的账单，所以这里只放
+    「上游根本没收到请求」的那一类进来。
+    """
+
+
+def _classify_transport_error(exc: Exception) -> Exception:
+    """把 httpx 的传输异常分成「可重试」与「不可重试」。
+
+    `ConnectTimeout` 的 MRO 是 `ConnectTimeout -> TimeoutException`，**不是**
+    `ConnectError` 的子类（httpx 0.28 实测），所以它必须排在 `TimeoutException`
+    前面判，否则会被归成读超时、白白失去重试。
+    """
+    if isinstance(exc, httpx.ConnectTimeout):
+        return _Transient(f"连接超时（{CONNECT_TIMEOUT}s 内没建好连接）：{exc!r}")
+    if isinstance(exc, httpx.ConnectError):
+        return _Transient(f"连接失败：{exc!r}")
+    if isinstance(exc, httpx.PoolTimeout):
+        return _Transient(f"连接池排队超时：{exc!r}")
+    if isinstance(exc, httpx.RemoteProtocolError):
+        # 多数情况是复用到了一条服务端已关闭的空闲连接；换条新连接再来一次。
+        return _Transient(f"上游在响应前断开（多为复用死连接）：{exc!r}")
+    if isinstance(exc, httpx.TimeoutException):
+        return LLMError(f"请求已发出，等响应时超时：{exc!r}")
+    return LLMError(f"传输失败：{exc!r}")
 
 
 def _mock_call(prov: Provider, task: str, messages: list[dict]) -> dict:
@@ -87,10 +118,12 @@ def _post_openai(
     model: str,
     messages: list[dict],
     *,
+    task: str,
     temperature: float,
     max_tokens: int,
     json_mode: bool,
     timeout: float | None,
+    stats: dict | None = None,
 ) -> dict:
     if not prov.base_url:
         raise LLMError(f"provider {prov.name!r} 没配 base_url")
@@ -110,11 +143,28 @@ def _post_openai(
             payload["max_tokens"] = int(max_tokens)
         if use_json_mode:
             payload["response_format"] = {"type": "json_object"}
-        client_kwargs: dict[str, Any] = {"timeout": httpx.Timeout(timeout or prov.timeout, connect=15.0)}
-        if prov.proxy:
-            client_kwargs["proxy"] = prov.proxy
-        with httpx.Client(**client_kwargs) as client:
-            resp = client.post(url, headers=headers, json=payload)
+        # 共享客户端（按 base_url+proxy 缓存）：连接复用省掉每次的 TCP+TLS。
+        # 超时按请求传，任务之间互不污染。
+        client = transport.client_for(prov.base_url, prov.proxy or None)
+        transport.pop_timing()  # 丢掉上一次请求残留的阶段计时
+        try:
+            resp = client.post(
+                url,
+                headers=headers,
+                json=payload,
+                timeout=httpx.Timeout(timeout or prov.timeout, connect=CONNECT_TIMEOUT),
+            )
+        except httpx.HTTPError as exc:
+            if stats is not None:
+                # 连接失败恰恰是最需要「慢在哪一段」的场景，别在这里丢掉 timing。
+                stats.update(transport.pop_timing())
+            raise _classify_transport_error(exc) from exc
+        timing = transport.pop_timing()
+        if stats is not None:
+            stats.update(timing)
+        if timing.get("connect_ms", 0) > 3000:
+            # 「慢」要能定位到段：DNS/TCP/TLS 慢和模型生成慢是两种病。
+            print(f"[llm] {task} 建连偏慢：{timing}", file=sys.stderr, flush=True)
         if resp.status_code >= 400:
             body = resp.text[:2000]
             if resp.status_code in (429,) or resp.status_code >= 500:
@@ -174,6 +224,8 @@ def _log_call(
     tokens_in: int = 0,
     tokens_out: int = 0,
     latency_ms: int = 0,
+    connect_ms: int | None = None,
+    first_delta_ms: int | None = None,
     session_id: int | None = None,
     request: list[dict] | None = None,
     response: str | None = None,
@@ -184,8 +236,9 @@ def _log_call(
         conn.execute(
             """
             INSERT INTO llm_call(task, provider, model, status, error, tokens_in, tokens_out,
-                                 latency_ms, session_id, request_json, response_text, created_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                                 latency_ms, connect_ms, first_delta_ms, session_id,
+                                 request_json, response_text, created_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 task,
@@ -196,6 +249,8 @@ def _log_call(
                 tokens_in,
                 tokens_out,
                 latency_ms,
+                connect_ms,
+                first_delta_ms,
                 session_id,
                 json.dumps(request, ensure_ascii=False)[:LOG_TEXT_LIMIT] if request else None,
                 (response or "")[:LOG_TEXT_LIMIT] or None,
@@ -247,6 +302,7 @@ def complete(
     for prov, model in candidates:
         for attempt in range(2):
             started = time.perf_counter()
+            stats: dict[str, int] = {}
             try:
                 if prov.is_mock:
                     data = _mock_call(prov, task, messages)
@@ -256,10 +312,12 @@ def complete(
                         prov,
                         model,
                         messages,
+                        task=task,
                         temperature=temperature,
                         max_tokens=budget,
                         json_mode=json_mode,
                         timeout=timeout,
+                        stats=stats,
                     )
                     choices = data.get("choices") or [{}]
                     finish = choices[0].get("finish_reason")
@@ -287,6 +345,8 @@ def complete(
                     tokens_in=tin,
                     tokens_out=tout,
                     latency_ms=latency,
+                    connect_ms=stats.get("connect_ms"),
+                    first_delta_ms=stats.get("first_delta_ms"),
                     session_id=session_id,
                     request=messages,
                     response=text,
@@ -308,6 +368,21 @@ def complete(
                 if attempt == 0:
                     time.sleep(1.5)
                     continue
+                # 重试也用完了才算这个候选失败：只记最后一次，
+                # 否则一次用户可见的失败会在账本里变成两行 error。
+                _log_call(
+                    conn,
+                    task,
+                    prov,
+                    model,
+                    "error",
+                    error=str(exc)[:2000],
+                    latency_ms=int((time.perf_counter() - started) * 1000),
+                    connect_ms=stats.get("connect_ms"),
+                    first_delta_ms=stats.get("first_delta_ms"),
+                    session_id=session_id,
+                    request=messages,
+                )
             except Exception as exc:  # noqa: BLE001 —— 任何失败都要能退到下一个候选
                 errors.append(f"{prov.name}/{model}: {exc}")
                 _log_call(
@@ -318,6 +393,8 @@ def complete(
                     "error",
                     error=str(exc)[:2000],
                     latency_ms=int((time.perf_counter() - started) * 1000),
+                    connect_ms=stats.get("connect_ms"),
+                    first_delta_ms=stats.get("first_delta_ms"),
                     session_id=session_id,
                     request=messages,
                 )
@@ -405,12 +482,16 @@ def _stream_one(
     temperature: float,
     max_tokens: int,
     timeout: float | None,
+    stats: dict | None = None,
 ):
     """往上游发一次流式请求，逐块吐出 {model, content, reasoning, usage}。
 
     末尾会多吐一个 `{"finish_reason": ...}` 块（没有内容，只有收尾信息）：
     流式路径同样要能认出「被 max_tokens 腰斩」，否则用户看到的就是话说到一半
     没有下文，而日志里什么异常都没有。
+
+    `stats` 由外层传入，用来把「首字耗时」带回账本：用户抱怨的「连接超时」
+    和「首字慢」是两种病，只有把 first_delta_ms 和建连耗时分开记，事后才分得清。
     """
     if prov.is_mock:
         raw = prov.responses.get("chat") or prov.responses.get("default") or ""
@@ -432,19 +513,27 @@ def _stream_one(
     if max_tokens:
         payload["max_tokens"] = int(max_tokens)
 
-    client_kwargs: dict[str, Any] = {"timeout": httpx.Timeout(timeout or prov.timeout, connect=15.0)}
-    if prov.proxy:
-        client_kwargs["proxy"] = prov.proxy
+    client = transport.client_for(prov.base_url, prov.proxy or None)
+    transport.pop_timing()
+    started_at = time.perf_counter()
 
     yield {"model": model, "content": None, "reasoning": None, "usage": None}
     finish_reason: str | None = None
-    with httpx.Client(**client_kwargs) as client:
-        with client.stream("POST", url, headers=headers, json=payload) as resp:
+    try:
+        with client.stream(
+            "POST",
+            url,
+            headers=headers,
+            json=payload,
+            timeout=httpx.Timeout(timeout or prov.timeout, connect=CONNECT_TIMEOUT),
+        ) as resp:
             if resp.status_code >= 400:
                 body = resp.read().decode("utf-8", "replace")[:500]
                 if resp.status_code == 429 or resp.status_code >= 500:
                     raise _Transient(f"HTTP {resp.status_code}: {body}")
                 raise LLMError(f"{prov.name} HTTP {resp.status_code}: {body}")
+            if stats is not None:
+                stats.update(transport.pop_timing())
             for line in resp.iter_lines():
                 if not line:
                     continue
@@ -468,8 +557,16 @@ def _stream_one(
                 reasoning = delta.get("reasoning_content") or delta.get("reasoning")
                 content = delta.get("content")
                 usage = obj.get("usage")
+                if (reasoning or content) and stats is not None and "first_delta_ms" not in stats:
+                    stats["first_delta_ms"] = int((time.perf_counter() - started_at) * 1000)
                 if reasoning or content or usage:
                     yield {"model": model, "content": content, "reasoning": reasoning, "usage": usage}
+    except httpx.HTTPError as exc:
+        if stats is not None:
+            stats.update(transport.pop_timing())
+        raise _classify_transport_error(exc) from exc
+    if stats is not None and "first_delta_ms" not in stats:
+        stats["first_delta_ms"] = int((time.perf_counter() - started_at) * 1000)
     yield {"finish_reason": finish_reason}
 
 
@@ -481,24 +578,79 @@ def stream(
     temperature: float = 0.6,
     max_tokens: int | None = None,
     timeout: float | None = None,
+    conn=None,
+    session_id: int | None = None,
 ):
     """流式调用。候选模型按序试；一旦开始吐字就不再换人（换人会重复内容）。
 
     `max_tokens=None`（默认）交给配置（`Settings.token_budget`），与 `complete` 一致。
+
+    `conn`/`session_id` 只为记账：聊天是产品主路径，以前它一行 `llm_call` 都不写，
+    于是「连接超时」在库里完全隐形。mock provider 不记，避免测试里的计数断言被搅乱。
     """
     budget = settings.token_budget(task, max_tokens)
     errors: list[str] = []
     for prov, model in settings.candidates(task):
-        started = False
-        try:
-            for chunk in _stream_one(prov, model, messages, temperature, budget, timeout):
-                if chunk.get("content") or chunk.get("reasoning"):
-                    started = True
-                yield chunk
-            return
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"{prov.name}/{model}: {type(exc).__name__}: {str(exc)[:200]}")
-            if started:
-                raise LLMError("流式过程中断了：" + "；".join(errors)) from exc
-            continue
+        for attempt in range(2):
+            started = False
+            stats: dict[str, int] = {}
+            usage: dict[str, Any] = {}
+            t0 = time.perf_counter()
+            try:
+                for chunk in _stream_one(
+                    prov, model, messages, temperature, budget, timeout, stats
+                ):
+                    if chunk.get("content") or chunk.get("reasoning"):
+                        started = True
+                    if chunk.get("usage"):
+                        usage = chunk["usage"]
+                    yield chunk
+                if not prov.is_mock:
+                    _log_call(
+                        conn,
+                        task,
+                        prov,
+                        model,
+                        "ok",
+                        tokens_in=int(usage.get("prompt_tokens") or 0),
+                        tokens_out=int(usage.get("completion_tokens") or 0),
+                        latency_ms=int((time.perf_counter() - t0) * 1000),
+                        connect_ms=stats.get("connect_ms"),
+                        first_delta_ms=stats.get("first_delta_ms"),
+                        session_id=session_id,
+                        request=messages,
+                    )
+                return
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"{prov.name}/{model}: {type(exc).__name__}: {str(exc)[:200]}")
+                if started:
+                    # 已经开始吐字：不能换人也不能重来，如实记账后抛出去。
+                    if not prov.is_mock:
+                        _log_call(
+                            conn, task, prov, model, "error",
+                            error=str(exc)[:2000],
+                            latency_ms=int((time.perf_counter() - t0) * 1000),
+                            connect_ms=stats.get("connect_ms"),
+                            first_delta_ms=stats.get("first_delta_ms"),
+                            session_id=session_id,
+                            request=messages,
+                        )
+                    raise LLMError("流式过程中断了：" + "；".join(errors)) from exc
+                # 只重试「请求还没被上游接走」的那一类；读超时重试=重复计费。
+                if isinstance(exc, _Transient) and attempt == 0:
+                    time.sleep(1.5)
+                    continue
+                # 重试耗尽才算这个候选失败：一次用户可见的失败只留一行账
+                # （与 complete() 同一条规矩，否则重试成功也会留下一条假 error）。
+                if not prov.is_mock:
+                    _log_call(
+                        conn, task, prov, model, "error",
+                        error=str(exc)[:2000],
+                        latency_ms=int((time.perf_counter() - t0) * 1000),
+                        connect_ms=stats.get("connect_ms"),
+                        first_delta_ms=stats.get("first_delta_ms"),
+                        session_id=session_id,
+                        request=messages,
+                    )
+                break
     raise LLMError("所有候选模型都失败了：\n" + "\n".join(f"  - {e}" for e in errors))

@@ -48,6 +48,7 @@ REASONS = (
     "low_cover",
     "no_nodes",
     "qa_mode",
+    "teach_mode",    # 2026-12-13：教学档与答疑一样整条绕行闸门，reason 分开记
 )
 
 #: 强信号（与 digest.STRONG_SIGNALS 同口径）。只有这两种卡值得拦。
@@ -457,9 +458,9 @@ def _pass(cfg: GateConfig, reason: str, *, node_id: int | None = None,
 def bypass(conn, reason: str = "qa_mode") -> Decision:
     """构造一个「这一轮不走闸门」的决策，但仍交给 `record()` 留痕。
 
-    答疑档用它：`decide()` 一次都不调（它要读节点表、算 IDF，对答疑轮是无意义
-    开销），但 `record()` 照写一行 pass —— 复盘时能看见「这一轮是答疑档，
-    不是闸门漏判」。`strictness` 读真实配置，让留痕记录的是当时实际生效的档。
+    答疑档与教学档用它：`decide()` 一次都不调（它要读节点表、算 IDF，对这两档
+    是无意义开销），但 `record()` 照写一行 pass —— 复盘时能看见「这一轮是答疑/
+    教学档，不是闸门漏判」。`strictness` 读真实配置，让留痕记录的是当时实际生效的档。
     """
     cfg, _ = load_config(conn)
     return Decision(

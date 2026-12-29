@@ -184,16 +184,15 @@ def build_messages(
     GC27：状态块拼在**最后一条 user 消息正文的最前面**，不进 system。
     system 必须逐字稳定（GC5：缓存命中与未命中的价差 50 倍以上）。
 
-    **两档人设完全独立**（2026-12-04，spec `2026-12-04-chat-mode-design.md`）：
-    答疑 → `chat_qa.md`，专家 → `chat_system.md`，不抽公共片段。
+    **三档人设各自独立**（2026-12-04 定答疑/专家，2026-12-13 加教学）：
+    答疑 → `chat_qa.md`，教学 → `chat_teach.md`，专家 → `chat_system.md`，
+    不抽公共片段。答疑与教学共用同一条实现路径，差别只在提示词。
 
     答疑轮一律不注入状态块：那一档没有相位，模型看到相位却没有人设解释它，
     正是「半开」的毛病（旧 `enabled=False` 分支同一条理由）。
     """
     mode = chatmode.resolve(conn, mode)
-    system_prompt = prompts.load(
-        "chat_qa" if mode == chatmode.MODE_QA else "chat_system"
-    )
+    system_prompt = prompts.load(chatmode.PROMPT.get(mode, "chat_system"))
     if mode != chatmode.MODE_TUTOR:
         state_block = ""
 
@@ -289,12 +288,15 @@ def send_turn(
     # 与 `stream_turn` 同一顺序：`decide()` 必须在 `tutor.note_user_turn()`
     # **之前**（它就在下面几行），命中时状态机一个字段都不改。
     #
-    # **答疑档整条绕过**（2026-12-04）：用户在「直接答」还被拦一句「先想想」，
-    # 正是这一档要治的病。但**仍然写一行 gate_log**（reason='qa_mode'），
-    # 否则校准脚本会把答疑轮误算成「闸门没跑」（GC41 的同一条理由）。
+    # **答疑/教学档整条绕过**（2026-12-04 加答疑，2026-12-13 加教学）：用户
+    # 要「直接答」还被拦一句「先想想」，正是这两档要治的病。但**仍然写一行
+    # gate_log**（reason 由 chatmode.BYPASS_REASON 决定），否则校准脚本会把
+    # 它们误算成「闸门没跑」（GC41 的同一条理由）。
     gate_decision = None
-    if mode == chatmode.MODE_QA:
-        gate_decision = gate_svc.bypass(conn, "qa_mode")
+    bypass = chatmode.bypass_reason(mode)
+    if bypass:
+        # 答疑与教学整条绕过闸门；reason 由 chatmode.BYPASS_REASON 单点定义。
+        gate_decision = gate_svc.bypass(conn, bypass)
     elif _gate_enabled(conn):
         gate_decision = gate_svc.decide(
             conn, session_id, text, has_images=bool(llm_parts)
@@ -586,8 +588,10 @@ def stream_turn(
     # `decide()` 只读、`record()` 才写：前者要赶在落库之前，后者要等 user
     # 消息拿到 id。这两个动作分家就是为了同时满足两条时间线。
     gate_decision = None
-    if mode == chatmode.MODE_QA:
-        gate_decision = gate_svc.bypass(conn, "qa_mode")
+    bypass = chatmode.bypass_reason(mode)
+    if bypass:
+        # 答疑与教学整条绕过闸门；reason 由 chatmode.BYPASS_REASON 单点定义。
+        gate_decision = gate_svc.bypass(conn, bypass)
     elif _gate_enabled(conn):
         gate_decision = gate_svc.decide(
             conn, session_id, text, has_images=bool(llm_parts)
@@ -686,6 +690,8 @@ def stream_turn(
         messages,
         settings,
         temperature=0.6 if temperature is None else temperature,
+        conn=conn,
+        session_id=session_id,
     ):
         if "finish_reason" in chunk and not (
             chunk.get("content") or chunk.get("reasoning")

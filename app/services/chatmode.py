@@ -1,7 +1,8 @@
-"""聊天档位：答疑模式 / 专家模式（spec 2026-12-04-chat-mode-design.md）。
+"""聊天档位：答疑 / 教学 / 专家（spec 2026-12-04-chat-mode-design.md）。
 
-两个档位**完全独立**：答疑模式用自己的提示词（`chat_qa.md`），不碰相位状态机、
-不记失败次数、不被闸门拦；专家模式（内部叫 tutor / 引导）保持 M1.6 的全套机器。
+答疑与教学**共用同一条实现路径**：都不碰相位状态机、不记失败次数、不被闸门拦，
+唯一区别是提示词——`chat_qa.md` 要求短，`chat_teach.md` 要求讲透好读。
+专家模式（内部叫 tutor / 引导）保持 M1.6 的全套机器。
 
 为什么单独一个模块而不是塞进 `tutor.py`：`tutor.py` 里的每个函数都假定「这一轮
 在走教学流程」。档位是**比教学流程更高一层**的东西，答疑轮根本不该进那个模块。
@@ -18,9 +19,43 @@ from .. import store
 
 KEY_MODE = "chat_mode"
 MODE_QA = "qa"
+#: 教学档（2026-12-13）：与答疑**同一条实现路径**——不注入状态块、绕开闸门、
+#: 不进状态机，唯一的区别是提示词（`chat_teach.md`）。用户的原话：「接线直接
+#: 照着答疑复制粘贴就完事了，区别就是提示词」。
+MODE_TEACH = "teach"
 MODE_TUTOR = "tutor"
-MODES = (MODE_QA, MODE_TUTOR)
+MODES = (MODE_QA, MODE_TEACH, MODE_TUTOR)
 DEFAULT_MODE = MODE_TUTOR      # 不改变升级前的既有行为
+
+#: 档位 → 提示词文件名。答疑与教学的接线完全相同，差别只有这一个文件。
+PROMPT = {
+    MODE_QA: "chat_qa",
+    MODE_TEACH: "chat_teach",
+    MODE_TUTOR: "chat_system",
+}
+
+#: 走闸门的档位（目前只有专家档）。其余档位整条绕过——它们没有相位状态机，
+#: 被拦一句「先试一步」正是 2026-12-04 要治的病。
+GATED_MODES = (MODE_TUTOR,)
+
+#: 绕过档位 → 写进 `gate_log.reason` 的留痕值。
+#: **加新档只改这里**：chat.py 查表、observe.py 按值拼 SQL、gate_calibrate.py
+#: 按键过滤样本，三处都从这一个字典读，避免同一条规则散落三层（霰弹式修改）。
+BYPASS_REASON = {
+    MODE_QA: "qa_mode",
+    MODE_TEACH: "teach_mode",
+}
+
+
+def bypass_reason(mode: str) -> str | None:
+    """这一档要不要绕闸门；要的话返回留痕 reason，`None` 表示真过闸门。
+
+    非闸门档一律绕行：新档位即使忘了登记 `BYPASS_REASON`，也会拿到
+    `<mode>_mode` 的留痕值，而不是被闸门拦下来——拦了才是坏结果。
+    """
+    if mode in GATED_MODES:
+        return None
+    return BYPASS_REASON.get(mode) or f"{mode}_mode"
 
 
 def get_mode(conn) -> str:
@@ -63,11 +98,12 @@ def resolve(conn, requested: str | None) -> str:
 # 为什么必须有这一行：同一场会话里从专家切过来时，历史里全是六段格式和
 # `@@TUTOR` 标记，模型会照着学。这一行是离生成最近的「现在是哪一档」的声明。
 #
-# 为什么两档都注入：专家轮也注入是有代价的（user 正文变长一点点），但换来的是
+# 为什么每一档都注入：专家轮也注入是有代价的（user 正文变长一点点），但换来的是
 # 「切回专家」时模型不会拿着上一轮的答疑腔调继续讲。对称才没有暗礁。
 
 BANNER = {
     MODE_QA: "【本轮档位】答疑。历史里的六段格式和 @@TUTOR 是专家模式留下的，不沿用、不打标记。",
+    MODE_TEACH: "【本轮档位】教学。历史里的六段格式和 @@TUTOR 是专家模式留下的，不沿用、不打标记。",
     MODE_TUTOR: "【本轮档位】专家。",
 }
 
@@ -80,15 +116,17 @@ def switch_note(src: str, dst: str, *, has_plan: bool = False,
                 step: int = 0, total: int = 0, section: str = "") -> str:
     """档位**切换那一轮**的额外一句。同档位连续 → 空串（不增加噪声）。
 
-    四种形态（spec 的表）：
-      专家 → 答疑           : 告诉他上一轮挂在第几步，这轮别接着写
-      答疑 → 专家，有计划   : 告诉他回到哪一步
-      答疑 → 专家，没计划   : 告诉他重新摸一次底
-      同档位                : 空
+    目标档位只分两类：**专家**（回到教学流程）与**非专家**（答疑/教学，这轮
+    直接讲）。教学档与答疑同一条路，所以按 `dst != MODE_TUTOR` 判：
+
+      专家 → 答疑/教学          : 告诉他上一轮挂在第几步，这轮别接着写
+      答疑/教学 → 专家，有计划 : 告诉他回到哪一步
+      答疑/教学 → 专家，没计划 : 告诉他重新摸一次底
+      同档位                    : 空
     """
     if src == dst:
         return ""
-    if dst == MODE_QA:
+    if dst != MODE_TUTOR:
         if has_plan and total:
             where = f"第 {step} 步 / 共 {total} 步"
             if section:

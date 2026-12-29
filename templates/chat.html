@@ -175,6 +175,8 @@
             <div class="quiz-actions">
               {% if item.status == 'disputed' %}
               <span class="small muted">已标记复议，这道题不计入掌握</span>
+              <button class="btn btn-small ghost"
+                      onclick="undisputeQuizItem({{ quiz_state.quiz.id }}, {{ item.id }})">撤销复议</button>
               {% else %}
               <button class="btn btn-small ghost"
                       onclick="disputeQuizItem({{ quiz_state.quiz.id }}, {{ item.id }})">复议</button>
@@ -194,6 +196,8 @@
       <div class="mode-row" id="mode-row" data-mode="{{ chat_mode }}">
         <button type="button" class="mode-opt{{ ' active' if chat_mode == 'qa' else '' }}"
                 data-mode="qa" onclick="setChatMode('qa')">答疑</button>
+        <button type="button" class="mode-opt{{ ' active' if chat_mode == 'teach' else '' }}"
+                data-mode="teach" onclick="setChatMode('teach')">教学</button>
         <button type="button" class="mode-opt{{ ' active' if chat_mode == 'tutor' else '' }}"
                 data-mode="tutor" onclick="setChatMode('tutor')">专家</button>
       </div>

@@ -3,8 +3,8 @@
 没有这个脚本，调阈值就等于盲调（schema 文档原话）。它同时是阈值调整的
 **唯一依据** —— 不要凭感觉改 `STRICTNESS_LEVELS`。
 
-答疑轮不参与校准（它们本就不该过闸门）：样本按 `meta_json` 里的
-`mode == "qa"` 精确排除，NULL / 解析失败的行保留。
+答疑轮与教学轮不参与校准（它们本就不该过闸门）：样本按 `meta_json` 里的
+`mode in ("qa", "teach")` 精确排除，NULL / 解析失败的行保留。
 
 用法：
     python scripts/gate_calibrate.py                     # 当前档位
@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from app import db, store                        # noqa: E402
+from app.services import chatmode                # noqa: E402
 from app.services import gate as gate_svc        # noqa: E402
 
 
@@ -67,7 +68,8 @@ def main() -> int:
                 meta = json.loads(raw)
             except (TypeError, ValueError):
                 meta = None
-        if isinstance(meta, dict) and meta.get("mode") == "qa":
+        # 绕过闸门的档位（答疑/教学）都不该进校准样本；名单从 chatmode 单点取。
+        if isinstance(meta, dict) and meta.get("mode") in chatmode.BYPASS_REASON:
             skipped += 1
             continue
         kept.append(msg)
@@ -86,7 +88,7 @@ def main() -> int:
             blocked.append((msg, decision))
 
     total = len(msgs)
-    print(f"已跳过 {skipped} 条答疑轮样本（mode=qa）")
+    print(f"已跳过 {skipped} 条答疑/教学轮样本（mode=qa|teach）")
     print(f"样本 {total} 条，拦 {len(blocked)} 条 = "
           f"{(len(blocked) / total if total else 0):.1%}")
     print()

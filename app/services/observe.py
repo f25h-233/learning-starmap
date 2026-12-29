@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from .. import db
 from ..db import insert, scalar, utcnow
+from . import chatmode
 
 EVENT_KINDS = (
     "tree_view",     # 点开知识树
@@ -155,12 +156,16 @@ def summary(conn, subject_id: int | None = None) -> dict:
     # 闸门使用次数：**由服务端在拦截那一刻写 gate_log**，不靠模型上报
     #（对标项目的教训：任何计数如果依赖模型主动调用，真实使用中会静默永不触发）。
     # 「放行」也是一次闸门使用：这个数回答的是「闸门有没有在跑」，不是「拦了几个」。
+    # 绕过档位从 chatmode.BYPASS_REASON 取，不在这里写死字面量：
+    # 加新档时只改那一处，这里自动跟上（同一条规则散在三层=霰弹式修改）。
+    bypass = tuple(chatmode.BYPASS_REASON.values())
     gate_uses = int(scalar(
         conn,
-        "SELECT COUNT(*) FROM gate_log WHERE COALESCE(reason, '') <> 'qa_mode'" + ev_clause,
-        ev_params, 0))
-    # 闸门分档：`gate_uses` 只数**真决策过的行**（排除 qa_mode 留痕——那些轮
-    # 根本没咨询过闸门）。新增两键回答「拦了几次」「其中多少次点了看卡」。
+        "SELECT COUNT(*) FROM gate_log WHERE COALESCE(reason, '') "
+        f"NOT IN ({','.join('?' * len(bypass))})" + ev_clause,
+        bypass + ev_params, 0))
+    # 闸门分档：`gate_uses` 只数**真决策过的行**（排除绕过档位的留痕——
+    # 那些轮根本没咨询过闸门）。新增两键回答「拦了几次」「其中多少次点了看卡」。
     gate_blocks = int(scalar(
         conn, "SELECT COUNT(*) FROM gate_log WHERE decision = 'block' AND 1 = 1" + ev_clause,
         ev_params, 0))
