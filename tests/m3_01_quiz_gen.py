@@ -207,4 +207,48 @@ check("⑪ 连号同节点也不全挤在一处",
 check("⑪ A 节点只取了一条",
       sum(1 for p in picked if int(p["node_id"]) == dense_a) == 1)
 
+# ⑫ 终审 Important 2：变式题（origin='quiz'）回流入源题池
+quiz_only_sid = store.ensure_subject(conn, "m3-quiz-only", "只有变式题")
+qn = store.insert_node(conn, quiz_only_sid, "唯一节点")
+store.insert_problem(conn, {"subject_id": quiz_only_sid, "node_id": qn,
+                            "stem": "会话里卡过的真题，题干够长", "origin": "session"})
+store.insert_problem(conn, {"subject_id": quiz_only_sid, "node_id": qn,
+                            "stem": "自己出的变式题，不该再当源题", "origin": "quiz"})
+pool_after = store.problem_pool(conn, quiz_only_sid, after_id=0, limit=10)
+check("⑫ 源题池不含 origin='quiz'",
+      all(p["origin"] != "quiz" for p in pool_after), str([p["origin"] for p in pool_after]))
+
+# ⑬ 终审 Important 3：游标只进不退
+store.set_config(conn, quiz.CURSOR_KEY, "100")
+quiz._advance_cursor(conn, 5)
+check("⑬ 游标不会被更小的 id 写退",
+      int(store.get_config(conn, quiz.CURSOR_KEY)) == 100,
+      store.get_config(conn, quiz.CURSOR_KEY))
+
+# ⑭ 终审 Important 4：出题按 rating 由易到难（乱序返回也要排）
+order_sid = store.ensure_subject(conn, "m3-order", "难度排序")
+on = [store.insert_node(conn, order_sid, f"排序节点{i}") for i in range(3)]
+for i, stem in enumerate(("求 ∫x dx 的值", "计算定积分 ∫₀¹ x² dx", "证明 ∫1/x dx = ln|x|+C")):
+    store.insert_problem(conn, {"subject_id": order_sid, "node_id": on[i], "stem": stem,
+                                "stuck": "卡住", "breakthrough": "想通", "origin": "session"})
+osrc = quiz.pick_sources(conn, order_sid, 3)
+harness.set_mock_response(settings, "quiz_gen", json.dumps({"items": [
+    {"source_problem_id": osrc[0]["id"], "stem": "难的那道变式题，题干够长", "difficulty": 2,
+     "points": ["要点一"], "hint": None},
+    {"source_problem_id": osrc[1]["id"], "stem": "易的那道变式题，题干够长", "difficulty": 0,
+     "points": ["要点一"], "hint": None},
+    {"source_problem_id": osrc[2]["id"], "stem": "中等的那道变式题，题干够长", "difficulty": 1,
+     "points": ["要点一"], "hint": None},
+]}))
+oout = quiz.generate(conn, settings, subject_id=order_sid, session_id=store.create_session(conn, order_sid), n=3)
+ratings = [i["rating"] for i in store.quiz_items(conn, oout["quiz_id"])]
+check("⑭ quiz_item 按 rating 升序（由易到难）", ratings == sorted(ratings), str(ratings))
+check("⑭ 首题是最易的 1100", ratings[0] == 1100.0, str(ratings))
+
+# ⑮ 「复习」误伤真题（终审 Minor）：真题带动作词仍可用，纯话题词仍拒绝
+check("⑮ 复习+求… 算真题",
+      quiz.is_usable_stem("复习拉格朗日中值定理，并用它把增量 Δy 表示成导数 × dx，求出 Δy−dy。"))
+check("⑮ 纯话题开头仍拒绝", not quiz.is_usable_stem("总结一下导数的概念，随便聊聊"))
+check("⑮ 要求里的求不算动作词", not quiz.is_usable_stem("学生要求重新讲清不定积分的含义"))
+
 raise SystemExit(harness.finish("m3_01_quiz_gen"))

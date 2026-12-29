@@ -1,8 +1,8 @@
 # 学习星图 · 里程碑 Spec
 
 - 日期：2026-11-15
-- 版本：v1.4
-- 状态：M0 / M1 已实现；M1.5-1…6 已实现（M1.5-7 未做）；**M1.6 待开工**；M2 待开工
+- 版本：v1.5
+- 状态：M0 / M1 / M1.5-1…6 / M1.6 / M2 / M3 已实现（使用证据仍 ⏳）；下一站 **M4 衰减与查漏补缺**（未开工）
 - 定位：**执行主文档**。只回答三件事——做到哪了（M0）、按什么顺序往哪走（M1–M7）、怎么算做完（出口标准）
 
 ## 文档分工（别读错文件）
@@ -172,9 +172,9 @@ reviewer 直接拿这张表当注意力透镜，逐行扫 diff。
 | **M0** | 垂直切片：材料 → 树 → 聊天 → 抽卡 → 挂节点 | — | **17（实测）** | **1（实测）** | smoke + live 全绿 | 142 节点真实树 | ✅ 已实现 |
 | **M1** | 找得回（观测 + 召回） | M0 | 14–18 | 2 | ✅ 搜索跳得到旧会话那一轮；空白页/粒度/选区图片已收口 | ⏳ 三个数待 3–5 天后回看 | 🟡 工程证据已完成（使用证据待回看） |
 | **M1.5** | 卡片消费止血与收据 | M1 + 2026-11-17 认知带宽调研 | 10–14（5 + 6 已做，M1.5-7 未做） | 2 | `m2_00` + `m15_01…07` + 全 mock 套件 + smoke 绿 | 不再出现「17 张待确认」；收据展开 ≥1/场 | ✅ 1–6 已实现（2026-11-18）；M1.5-7 可选，未做 |
-| **M1.6** | 教学法引擎（人设全量 + 相位状态机 + 核查闸门） | M1.5 | 11–13 | 2 | 夹具 A–E 全过 + 端到端串通 | 连用 3 天不死锁；≥1 次判出错；≥1 次说「无法判断」 | ⏸ 待开工（2026-11-25 插入） |
-| **M2** | 闸门 | **M1.6**（教学法引擎）+ 卡库有量 | 10–14 | 1–2 | 拦截/放行/开门全程可断言 | 被拦 ≥10 次 | ⏸ 待 M1.6 |
-| **M3** | 测验与判分 | M2 | 14–18 | 2 | 完整测验含拍照 + 复议 | 判分与自评一致 | ⏸ 待 M2 |
+| **M1.6** | 教学法引擎（人设全量 + 相位状态机 + 核查闸门） | M1.5 | 11–13 | 2 | 夹具 A–E 全过 + 端到端串通（`m16_12_e2e` 九条 ✅） | ⏳ 三条使用证据待真实使用 | ✅ 已实现（2026-11-26，HEAD `97c482b`） |
+| **M2** | 闸门 | **M1.6**（教学法引擎）+ 卡库有量 | 10–14（8 已做） | 1–2 | 拦截/放行/开门全程可断言（`m2g_01…08`） | ⏳ 被拦 ≥10 次（真实库目前 2 次） | ✅ 已实现（2026-11-30，HEAD `3a97c1e`） |
+| **M3** | 测验与判分 | M2 | 14–18（7 已做） | 1（2026-12-09） | `m3_00…06` 全绿；终审 4 Important 已修（2026-12-29） | ⏳ 判分与自评一致 / 主动发起待真实使用 | ✅ 已实现（2026-12-09，HEAD `47ebeed`） |
 | **M4** | 衰减与查漏补缺 | M3 | 8–12 | 1–2 | 两条对照路径 | 暗星数量相符 | ⏸ 待 M3 |
 | **M5** | 关系与判断（先修边 / 外缘 / 导出） | M3 + M4 | 10–14 | 1–2 | 外缘算得出；导出可复核 | 导出清单你认 | ⏸ 待 M4 |
 | **M6** | 视图（图 / 星图 / 多层筛选） | M5 | 12–16 | 2 | 142 节点可交互；筛选可验 | 半年后还打开 | ⏸ 待 M5 |
@@ -817,22 +817,25 @@ G4（导出「会的部分」）与 §11.2 的「外缘」都依赖同一个东�
 
 | 契约 | 归属 | 现状 | 变更里程碑 |
 |---|---|---|---|
-| `llm.complete` / `complete_json` / `stream` | `app/llm.py` | ✅ 已实现 | 不变（**M1.6 明确不加 function calling**，见 §6.7.4 D1） |
-| `tutor.parse_actions(text) -> list[Action]` | `services/tutor.py`（新） | ❌ 未建 | M1.6 |
-| `tutor.fold(conn, session_id) -> TutorState` | `services/tutor.py`（新） | ❌ 未建 | M1.6（**增量折叠**，不全量重折） |
-| `tutor.render_state(state) -> str` | `services/tutor.py`（新） | ❌ 未建 | M1.6（拼进 user 消息，**不进 system**） |
-| `tutor.is_no_info(text) -> bool` | `services/tutor.py`（新） | ❌ 未建 | M1.6 |
-| `tutor.redact(text) -> (text, count)` | `services/tutor.py`（新） | ❌ 未建 | M1.6 |
-| `message.meta_json` 里的 `tutor` 子对象 | `services/chat.py` | ❌ 未写 | M1.6（相位/步骤键/合格标准快照） |
+| `llm.complete` / `complete_json` / `stream` | `app/llm.py` | ✅ 已实现（2026-12-13 传输层加竞速/复用/阶段计时；`stream` 新增可选 `conn`/`session_id` 记账） | 不变（**M1.6 明确不加 function calling**，见 §6.7.4 D1） |
+| `tutor.parse_actions(text) -> list[Action]` | `services/tutor.py` | ✅ 已实现（M1.6） | M1.6 |
+| `tutor.fold(conn, session_id) -> TutorState` | `services/tutor.py` | ✅ 已实现（M1.6，增量折叠） | M1.6 |
+| `tutor.render_state(state) -> str` | `services/tutor.py` | ✅ 已实现（M1.6；拼进 user 消息，**不进 system**） | M1.6 |
+| `tutor.is_no_info(text) -> bool` | `services/tutor.py` | ✅ 已实现（M1.6） | M1.6 |
+| `tutor.redact(text) -> (text, count)` | `services/tutor.py` | ✅ 已实现（M1.6） | M1.6 |
+| `message.meta_json` 里的 `tutor` 子对象 | `services/chat.py` | ✅ 已写（M1.6；相位/步骤键/合格标准快照） | M1.6 |
 | `material_parts -> (parts, has_image)` | `services/materials.py` | ✅ 已实现 | M1 加墨迹检测 |
 | `extract_from_turn(...) -> dict` | `services/cards.py` | ✅ 已实现 | M3 加 problem 质量门 |
 | `search_all(...) -> {cards, nodes}` | `services/search.py` | ✅ 已实现 | **M1 加 messages** |
-| `add_evidence(conn, kind, *, ...)` | `app/store.py` | ✅ 已实现，只写 `session_turn` | **M1.6 接 tutor_*** / M2 加 gate_* / M3 加 quiz_answer |
-| `gate_log` 表 | schema | 已建，零写入 | **M1.6 迁移 0009 加 `threshold`/`phase` 两列**；M2 接线 |
-| `quiz` / `quiz_item` 表 | schema | 已建，零写入 | M3 |
+| `add_evidence(conn, kind, *, ...)` | `app/store.py` | ✅ 已实现：写 `session_turn` / `tutor_verify` / `tutor_skip` / `gate_open` / `quiz_answer` | **M1.6 接 tutor_*** / M2 加 gate_* / M3 加 quiz_answer |
+| `gate_log` 表 | schema | ✅ 已建并接线（M2；2026-12-13 起 `reason` 另有 `teach_mode`） | **M1.6 迁移 0009 加 `threshold`/`phase` 两列**；M2 接线 |
+| `quiz` / `quiz_item` 表 | schema | ✅ 已建并写入（M3；迁移 0012 加 `quiz_item.evidence_id`） | M3 |
 | FSRS 五列 | schema | 已建，零写入 | M4 |
 | `node_edge` / `card_edge` | schema | 已建，**零写入** | M5 |
-| `problem.rating`（Elo） | schema | 字段已建 | M3 开始写 |
+| `problem.rating`（Elo） | 已建 | ✅ M3 开始写（`difficulty 0/1/2 → 1100/1200/1300` 占位，真 Elo 更新归 M4） | M3 开始写 |
+| `POST /api/quiz/create` / `GET /api/quiz/{quiz_id}` | `app/main.py` | ✅ 2026-12-09（M3） | M3 |
+| `POST /api/quiz/{quiz_id}/items/{item_id}/answer` / `dispute` / `undispute` | `app/main.py` | ✅ 2026-12-09；`undispute` 2026-12-29 补（复议不再是死档） | M3 |
+| `GET` / `POST /api/config/chat_mode` | `app/main.py` | ✅ 2026-12-08（`qa`/`tutor`）；2026-12-13 加 `teach` 第三档（与答疑同路径，`gate_log(reason='teach_mode')`） | 2026-12-04 设计 |
 | `POST /api/cards/confirm-drafts` | `app/main.py` | ✅ 2026-11-18 已实现（subject/session scoped，幂等，逐张索引） | M1.5 |
 | `card.short_title` | schema | ✅ 0006 迁移；prompt 已写；旧卡回填脚本 | M1.5 |
 | `POST /api/cards/{card_id}/undo` | `app/main.py` | ✅ 2026-11-18（24h 窗口；过期 400） | M1.5 |
@@ -929,3 +932,4 @@ G4（导出「会的部分」）与 §11.2 的「外缘」都依赖同一个东�
 | 2026-11-18 | v1.2：插入 M1.5（卡片消费止血与收据）；M2 依赖改为 M1.5；§3 第 7 条标注待改；新增 `short_title` 与批量收下契约 | 2026-11-17 认知带宽调研：17 张/70min/low 档、标题平均 33.2 字；同行 0/8 逐张审批；报告 `docs/research/cognitive-load/10-synthesis.md` |
 | 2026-11-18 | v1.3：M1.5-1…6 实现；GC9 与 §3 第 7 条改为「自动收下 + 24h 撤销」；GC1 加聚类例外脚注；新增 §6.6.7 | 用户 2026-11-18 拍板；计划 `docs/superpowers/plans/2026-11-18-m15-consumption.md` |
 | 2026-11-25 | v1.4：**插入 M1.6（教学法引擎）**；M2 依赖改为 M1.6；新增 §6.7（12 项范围、8 条决定、9 条工程出口 + 3 条使用证据）；§4 排序理由加第 6 条 | 对标 `github.com/slimeball2026/DSH-Coach-mode` 全量分析（`docs/research/dsh-coach-mode/00–02`）；用户 2026-11-25 拍板「全量搬、不精简、直接取代现有老师」+「方案 B 文本协议，拒绝 function calling」 |
+| 2026-12-29 | v1.5：状态回写——M1.6/M2/M3 标 ✅ 已实现（使用证据仍 ⏳）；§12 接口现状更新（`tutor.*` 六行 ✅、`quiz` 路由、`undispute`、三档位 `chat_mode`、传输层 0013）；§4 状态行改为下一站 M4 | M3 终审 4 Important + 2 Minor 修复（`quiz.py` 复议可撤销/`problem_pool` 过滤 `origin='quiz'`/游标单调/按 `rating` 排序/「复习」不再误伤）；全量 60 套件零 RED（2026-12-29） |

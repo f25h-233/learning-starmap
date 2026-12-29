@@ -69,6 +69,7 @@ async function startQuiz(n) {
     window.location.href = url.toString();
   } catch (err) {
     setHint('出题没成功：' + err.message, true);
+    if (row) row.hidden = false;   // 失败后把 1/3/5 选择行放回去，别让他再点一次「测」
   } finally {
     quizBusy = false;
   }
@@ -131,17 +132,30 @@ async function submitQuizAnswer(quizId, itemId) {
   }
 }
 
+function reloadQuiz(quizId) {
+  const url = new URL(window.location.href);
+  url.searchParams.set('quiz', quizId);
+  window.location.href = url.toString();
+}
+
 async function disputeQuizItem(quizId, itemId) {
   try {
     await postJSON('/api/quiz/' + quizId + '/items/' + itemId + '/dispute', {});
     const item = document.querySelector('.quiz-item[data-item-id="' + itemId + '"]');
     if (item) item.dataset.status = 'disputed';
     // 服务端是真相源：重新取一次完整状态，避免前端自己拼判决
-    const url = new URL(window.location.href);
-    url.searchParams.set('quiz', quizId);
-    window.location.href = url.toString();
+    reloadQuiz(quizId);
   } catch (err) {
     setHint('复议失败：' + err.message, true);
+  }
+}
+
+async function undisputeQuizItem(quizId, itemId) {
+  try {
+    await postJSON('/api/quiz/' + quizId + '/items/' + itemId + '/undispute', {});
+    reloadQuiz(quizId);
+  } catch (err) {
+    setHint('撤销失败：' + err.message, true);
   }
 }
 

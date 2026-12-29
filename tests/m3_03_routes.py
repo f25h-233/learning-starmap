@@ -92,6 +92,22 @@ check("grade_kind=disputed", db.scalar(conn, "SELECT grade_kind FROM evidence WH
 s = observe.summary(conn, sid)
 check("quiz_answered 计数", s["quiz_answered"] == 1)
 check("quiz_disputed 计数", s["quiz_disputed"] == 1)
+# ⑦b 跨学科夹具：别的学科的测验不能混进本学科计数（终审 Minor 4）
+other_sid = store.ensure_subject(conn, "m3-routes-other", "别的学科")
+other_sess = store.create_session(conn, other_sid)
+other_q = store.insert_quiz(conn, {"subject_id": other_sid, "session_id": other_sess,
+                                   "title": "别的学科小测"})
+other_node = store.insert_node(conn, other_sid, "别的学科节点")
+other_p = store.insert_problem(conn, {"subject_id": other_sid, "node_id": other_node,
+                                      "stem": "别的学科的题，题干够长", "origin": "session"})
+other_i = store.insert_quiz_item(conn, {"quiz_id": other_q, "problem_id": other_p,
+                                        "node_id": other_node, "ord": 0,
+                                        "status": "answered", "evidence_id": 1})
+store.update_quiz_item(conn, other_i, {"status": "disputed", "grade": None})
+s2 = observe.summary(conn, sid)
+check("⑦ 别的学科的 quiz_disputed 不算进本学科", s2["quiz_disputed"] == 1, str(s2["quiz_disputed"]))
+s_other = observe.summary(conn, other_sid)
+check("⑦ 别的学科自己数得到", s_other["quiz_disputed"] == 1, str(s_other["quiz_disputed"]))
 
 # ⑧ **GC43 核心断言**：整条链路走完（建题→作答→复议→查询），message 表一行没多
 # ⚠️ 必须换一份 mock：① 的成功已把游标推过最初 3 条源题，而它新建的 3 条

@@ -808,6 +808,7 @@ def problem_pool(
         JOIN node n ON n.id = p.node_id
         WHERE p.subject_id = ?
           AND p.node_id IS NOT NULL
+          AND p.origin <> 'quiz'
           AND n.status = 'active'
           AND n.kind <> 'inbox'
           AND p.id > ?

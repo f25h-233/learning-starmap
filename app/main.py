@@ -1103,6 +1103,17 @@ def create_app(settings: config.Settings | None = None) -> FastAPI:
             # 「还没判分」是用户可纠正的前置条件，不是上游故障。
             raise HTTPException(400, str(exc)) from exc
 
+    @app.post("/api/quiz/{quiz_id}/items/{item_id}/undispute")
+    def api_quiz_undispute(quiz_id: int, item_id: int, conn=Depends(get_conn)):
+        row = store.one(conn, "SELECT id FROM quiz_item WHERE id = ? AND quiz_id = ?",
+                        (item_id, quiz_id))
+        if row is None:
+            raise HTTPException(404, "这道题不在本份测验里")
+        try:
+            return {"ok": True, **quiz_svc.undispute_item(conn, quiz_id, item_id)}
+        except quiz_svc.QuizError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
     # ── 强制出口一键直达（spec §6.7.6）：**不经过模型**，直接驱动状态机 ──
     @app.post("/api/chat/{session_id}/tutor/{action}")
     def api_tutor_escape(session_id: int, action: str, payload: EscapeIn, conn=Depends(get_conn)):

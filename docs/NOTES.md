@@ -73,10 +73,11 @@ curl -X POST http://127.0.0.1:8765/api/tree/build \
 
 ## 引导模式（M1.6）
 
-聊天支持 `答疑`（`qa`）与 `专家`（`tutor`，默认）两档，通过输入框上方开关或 `POST /api/config/chat_mode {"mode": "qa" | "tutor"}` 粘性切换（`GET /api/config/chat_mode` 查询；旧接口 `GET/POST /api/config/tutor` 保留为兼容别名）：
+聊天支持 `答疑`（`qa`）、`教学`（`teach`）、`专家`（`tutor`，默认）三档，通过输入框上方档位排或 `POST /api/config/chat_mode {"mode": "qa" | "teach" | "tutor"}` 粘性切换（`GET /api/config/chat_mode` 查询；旧接口 `GET/POST /api/config/tutor` 保留为兼容别名）：
 
-- **答疑档**：使用 `app/prompts/chat_qa.md`，不注入状态块、不记失败、不被闸门拦截，仅写入 `gate_log(reason='qa_mode')`。切换回专家档后从原步骤继续。
-- **专家档**：一次只给一步，等待反馈后再核查。
+- **答疑档**：使用 `app/prompts/chat_qa.md`，不注入状态块、不记失败、不被闸门拦截，仅写入 `gate_log(reason='qa_mode')`。
+- **教学档**：使用 `app/prompts/chat_teach.md`，与答疑共用同一条实现路径，不注入状态块、不记失败、不被闸门拦截，写入 `gate_log(reason='teach_mode')`；要求讲透好读而非一屏以内。
+- **专家档**：一次只给一步，等待反馈后再核查。切换回专家档后从原步骤继续。
 
 ### 回复格式与 `@@TUTOR` 协议
 
@@ -96,9 +97,17 @@ curl -X POST http://127.0.0.1:8765/api/tree/build \
 状态机不依赖 function calling，由模型在正文末尾附加一行标记（如 `@@TUTOR action=plan step=1`、`action=verify verdict=通过 evidence=user`、`action=advance`、`action=skip reason=…`、`action=back step=1`、`action=pause`、`action=resume`、`action=research query=…`）。服务端解析该行驱动状态机（`INIT → DIAGNOSE → PLAN → WAIT_FEEDBACK → VERIFY → NEXT_STEP → COMPLETE`，另有 `DEGRADED` / `PAUSED`），并在落库前剥离标记行。
 
 - 状态块拼接在 `user` 正文最前而不放入 `system`，避免每轮变化破坏前缀缓存。
-- 已知设计限制：
-  1. SSE 逐字转发期间，用户可能会短暂看到 `@@TUTOR` 标记行闪过（落库前已剥离）。
-  2. 状态块位于 `user` 正文最前，若用户追问「你上面写的是什么」，模型可能复述状态块内容。
+
+**为什么这样设计**（三句）：
+
+1. **我们是服务端，握着编排权**——能改 messages、能落库、能下一轮再注入，所以不需要给自己的模型造一个「宿主 + 工具白名单」。
+2. **状态块拼进 user 正文最前，不进 system**——它每轮都变，进 system 就每轮破前缀缓存。
+3. **判定必须落盘、宁可漏判不可误伤**——模型说「通过」而没有依据时宁可按「无法判断」处理；失败到阈值必须主动给出口，且「跳过」是合法出口。
+
+**两条已知限制**（不是 bug，别再报）：
+
+- **流式过程会看到 `@@TUTOR` 行闪过**：SSE 是逐字转发的，标记行只在**落库之前**被剥掉；想看干净的字要在 SSE 层做缓冲，M1.6 没做。
+- **状态块拼在 user 正文最前、不进 system**（GC27）：好处是缓存不破；代价是同一轮里状态块与用户的话在模型看来是同一段文字，用户问「你上面写的是什么」时模型可能复述状态块。
 
 ## 闸门机制（M2）
 
@@ -126,6 +135,16 @@ curl -X POST http://127.0.0.1:8765/api/tree/build \
 - 带图提问一律放行（`reason='has_image'`），`decide()` 仅检查文本。
 - `gate_attempt` 在 M2 只写不读，不改变记忆强度与卡片亮度，也不写入 `grade=0`。
 - M2 以工程端到端测试（`tests/m2g_08_e2e.py`）收口。
+
+## 已知的坑 / 现状
+
+* **引导模式的两条已知限制**：流式过程用户会看到 `@@TUTOR` 行闪过（落库已剥）；状态块拼在 user 正文最前、不进 system（GC27）。
+* **新卡默认自动收下**（M1.5-1）：抽出来的卡直接进卡库、立刻可检索，24 小时内能在聊天右栏「刚收下」里撤回。
+  「丢弃」改名为「归档」——归档的卡仍可搜索、可以在「已归档」列表里放回来。
+* **卡库默认是主题视图**（M1.5-3）：先看 4–5 个主题，要看全量点「全部卡」。主题从「收个尾」的本场收据里长出来。
+* **超期草稿会在启动时归档**（M1.5-5）：建了 14 天还没处理的 draft 自动归档；30 天没被打开过、也没有复习记录的卡在「看看睡着的」里。
+* **测验与判分已上线（M3）**：入口在聊天页输入框旁的「测」按钮；判分只给要点计数、不宣判，可一键复议并撤销。
+* **记忆衰减（M4）、导出三态（M5）、旧会话批量导入（M7）尚未实现**（数据库 schema 已预留字段）。
 
 ## 界面与交互细节
 

@@ -16,7 +16,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 ROOT = Path(__file__).resolve().parent.parent
 SPEC = (ROOT / "docs" / "superpowers" / "specs" / "2026-11-15-milestone-spec.md").read_text(encoding="utf-8")
 SCHEMA = (ROOT / "docs" / "superpowers" / "specs" / "2026-11-15-schema.md").read_text(encoding="utf-8")
-README = (ROOT / "README.md").read_text(encoding="utf-8")
+# 文档 = README + docs/NOTES.md：2026-12-14 README 瘦身后细节搬去 NOTES，断言两条都认。
+NOTES = (ROOT / "docs" / "NOTES.md").read_text(encoding="utf-8")
+README = (ROOT / "README.md").read_text(encoding="utf-8") + "\n" + NOTES
 EXAMPLE = (ROOT / "config.example.toml").read_text(encoding="utf-8")
 CARDS_PY = (ROOT / "app" / "services" / "cards.py").read_text(encoding="utf-8")
 MAIN_PY = (ROOT / "app" / "main.py").read_text(encoding="utf-8")

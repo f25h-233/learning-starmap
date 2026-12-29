@@ -152,6 +152,17 @@ check("复议后 grade_kind", ev2["grade_kind"] == "disputed")
 # 复议幂等
 check("重复复议 already", quiz.dispute_item(conn, qid, iid).get("already") is True)
 
+# ⑥b 复议不是死路：撤销复议恢复评分与 judged（终审 Important 1）
+u = quiz.undispute_item(conn, qid, iid)
+check("撤销复议 status=judged", u["status"] == "judged")
+check("撤销复议 grade 恢复", abs(u["grade"] - 2/3) < 1e-6)
+ev_restored = db.one(conn, "SELECT grade, grade_kind FROM evidence WHERE id = ?", (res["evidence_id"],))
+check("撤销后 evidence.grade 恢复", abs(ev_restored["grade"] - 2/3) < 1e-6)
+check("撤销后 evidence.grade_kind=partial", ev_restored["grade_kind"] == "partial")
+check("重复撤销 already", quiz.undispute_item(conn, qid, iid).get("already") is True)
+# 复原成 disputed，让下面 ⑦ 的 avg 断言保持原意
+quiz.dispute_item(conn, qid, iid)
+
 # ⑦ disputed 不进「已掌握」统计
 prog = quiz.quiz_progress(store.quiz_items(conn, qid))
 check("avg 不含 disputed", prog["disputed"] == 1)

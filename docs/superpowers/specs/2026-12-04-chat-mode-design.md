@@ -140,3 +140,19 @@
    改为 `chatmode.plan_position_meta(meta 里的 tutor dump)` 只读字段。
 4. **`gate_uses` 排除 `qa_mode` 行**：留痕的目的是复盘可见，但「闸门有没有在跑」
    这个指标不能被每轮答疑灌水；`gate_blocks` 语义不变。
+
+
+## 2026-12-13 追加：第三档「教学」（`teach`）
+
+用户原话：「接线直接照着答疑复制粘贴就完事了，区别就是提示词」。
+
+| 档位 | 内部值 | 提示词 | 状态机 | 闸门 | `gate_log.reason` |
+|---|---|---|---|---|---|
+| 答疑 | `qa` | `chat_qa.md` | 不碰 | 绕行 | `qa_mode` |
+| 教学 | `teach` | `chat_teach.md` | 不碰 | 绕行 | `teach_mode` |
+| 专家 | `tutor` | `chat_system.md` | 全套 | 正常 | （正常决策） |
+
+- 教学档与答疑共用同一条实现路径（不注入状态块、不记失败、不进状态机），唯一区别是提示词：答疑要求「短、一屏以内」，教学要求「平易近人、重可读性、讲透好读」。
+- 绕行闸门的档位名单收敛到 `chatmode.BYPASS_REASON` 单点：`chat.py` / `observe.py`（`gate_uses` 排除）/ `gate_calibrate.py`（校准样本排除）三处都从它读，加第四档只改这一处。
+- 前端档位排变为三格（答疑 / 教学 / 专家）；`gate.REASONS` 增加 `teach_mode`。
+- 本追加 2026-12-13 写在工作区，随 2026-12-29 的 M3 终审修复波一并提交。

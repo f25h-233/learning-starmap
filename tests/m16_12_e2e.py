@@ -574,7 +574,9 @@ harness.check("h1 的 current 没被 h2 读取影响", state_of(sid_h1).current 
 print("⑭ 文档同步（spec §6.7.5 出口状态 + README 引导模式一节）")
 ROOT = Path(__file__).resolve().parent.parent
 SPEC = (ROOT / "docs" / "superpowers" / "specs" / "2026-11-15-milestone-spec.md").read_text(encoding="utf-8")
-README = (ROOT / "README.md").read_text(encoding="utf-8")
+README = (ROOT / "README.md").read_text(encoding="utf-8") + "\n" + (
+    ROOT / "docs" / "NOTES.md"
+).read_text(encoding="utf-8")   # 2026-12-14 README 瘦身，细节搬去 NOTES，两条都认
 
 
 def section(text: str, start: str, *stops: str) -> str:

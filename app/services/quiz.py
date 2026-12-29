@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from .. import prompts, store
@@ -28,10 +29,15 @@ MIN_STEM_CHARS = 8
 MAX_STEM_CHARS = 400
 
 #: 以这些词开头的题干是「话题/指令」而不是「题」（M3 开工抽样实测的 6 条坏样本）。
+#: 「复习」曾误伤真实库 #87（复习拉格朗日中值定理，…，求出 Δy−dy）——它是真题不是话题。
 TOPIC_PREFIXES = (
-    "学生要求", "学生说", "学习", "复习", "请讲", "再讲", "重新讲",
+    "学生要求", "学生说", "学习", "请讲", "再讲", "重新讲",
     "介绍", "总结", "梳理", "过一遍", "解释一下",
 )
+
+#: 动作词白名单：题干以话题词开头但确实在做题（含动作词）时仍算可用。
+#: `(?<!要)求` 排掉「学生要求…」——「要求」里的求不是解题动作。
+ACTION_VERB_RE = re.compile(r"(?<!要)求|计算|证明|判断|写出|化简|拆|解出|画出|比较")
 
 #: 相对难度 → rating。M4 接真 Elo 之前的占位（R-M3-2）。
 DIFFICULTY_RATINGS = {0: 1100.0, 1: 1200.0, 2: 1300.0}
@@ -55,7 +61,9 @@ def is_usable_stem(stem: str | None) -> bool:
     text = stem.strip()
     if len(text) < MIN_STEM_CHARS or len(text) > MAX_STEM_CHARS:
         return False
-    return not text.startswith(TOPIC_PREFIXES)
+    if text.startswith(TOPIC_PREFIXES) and not ACTION_VERB_RE.search(text):
+        return False
+    return True
 
 
 def _media_name(raw: str | None) -> str | None:
@@ -85,7 +93,12 @@ def _cursor(conn) -> int:
 
 
 def _advance_cursor(conn, problem_id: int) -> None:
-    store.set_config(conn, CURSOR_KEY, str(int(problem_id)))
+    """游标只进不退：回绕池里的 max 可能小于当前游标，写回去会让下一轮重复同一段
+    （M3 终审 Important 3）。单调递增，池子耗尽后每次从池首开始轮转。"""
+    pid = int(problem_id)
+    if pid <= _cursor(conn):
+        return
+    store.set_config(conn, CURSOR_KEY, str(pid))
 
 
 def pick_sources(conn, subject_id: int, n: int) -> list[dict]:
@@ -216,13 +229,19 @@ def generate(conn, settings, *, subject_id: int, session_id: int, n: int,
         raise QuizError(f"模型没能出合格的题：{exc}") from exc
 
     by_id = {int(s["id"]): s for s in sources}
+    planned: list[tuple[int, float, dict, dict]] = []
+    for seq, raw in enumerate(data["items"]):
+        src = by_id[int(raw["source_problem_id"])]
+        rating = float(DIFFICULTY_RATINGS.get(int(raw.get("difficulty", 1)), 1200.0))
+        planned.append((seq, rating, raw, src))
+    # R-M3-2：展示顺序按 (rating, ord) 由易到难（终审 Important 4：rating 曾只存不排）。
+    planned.sort(key=lambda row: (row[1], row[0]))
+
     quiz_id = store.insert_quiz(conn, {"subject_id": subject_id, "session_id": session_id,
                                        "title": f"小测 · {n} 题", "mode": "practice"})
     items: list[dict] = []
     last_source = 0
-    for ord_, raw in enumerate(data["items"]):
-        src = by_id[int(raw["source_problem_id"])]
-        rating = DIFFICULTY_RATINGS.get(int(raw.get("difficulty", 1)), 1200.0)
+    for ord_, (_seq, rating, raw, src) in enumerate(planned):
         problem_id = store.insert_problem(conn, {
             "subject_id": subject_id,
             "node_id": int(src["node_id"]),
@@ -388,6 +407,49 @@ def dispute_item(conn, quiz_id: int, item_id: int) -> dict:
     })
     return {"item_id": item_id, "status": "disputed", "grade": None,
             "grade_kind": "disputed", "evidence_id": evidence_id}
+
+
+def _grade_from_judged(judged: dict) -> tuple[float, str]:
+    """从判分快照重算折分——与 `judge_item` 的折分公式逐字同源（撤销复议用）。"""
+    points = judged.get("points") or []
+    if not points:
+        raise QuizError("判分快照里没有要点，无法恢复评分")
+    hits = sum(1 for p in points if p.get("hit"))
+    grade = float(hits) / len(points)
+    if judged.get("alt_correct"):
+        grade = max(grade, 0.6)
+    kind = "binary" if grade in (0.0, 1.0) else "partial"
+    return grade, kind
+
+
+def undispute_item(conn, quiz_id: int, item_id: int) -> dict:
+    """撤销复议：status → judged，evidence 恢复评分。
+
+    没有它就是死路（M3 终审 Important 1）：`judge_item` 对 disputed 早返回、
+    `dispute_item` 自己幂等，误点一下复议这道题既不能重答也不能撤回。
+    """
+    item = store.one(conn, "SELECT * FROM quiz_item WHERE id = ? AND quiz_id = ?",
+                     (item_id, quiz_id))
+    if item is None:
+        raise QuizError("这道题不在本份测验里")
+    if item["status"] != "disputed":
+        return {"already": True, "item_id": item_id, "status": item["status"],
+                "grade": item.get("grade"), "evidence_id": item.get("evidence_id")}
+    slot = json.loads(item.get("judged_json") or "{}")
+    judged = dict(slot.get("judged") or {})
+    grade, grade_kind = _grade_from_judged(judged)
+    evidence_id = item.get("evidence_id")
+    if evidence_id is not None:
+        store.update_evidence_grade(conn, int(evidence_id), grade=grade, grade_kind=grade_kind)
+    judged["disputed"] = False
+    slot["judged"] = judged
+    store.update_quiz_item(conn, item_id, {
+        "status": "judged",
+        "grade": grade,
+        "judged_json": json.dumps(slot, ensure_ascii=False),
+    })
+    return {"item_id": item_id, "status": "judged", "grade": grade,
+            "grade_kind": grade_kind, "evidence_id": evidence_id}
 
 
 def get_quiz_state(conn, quiz_id: int, *, session_id: int | None = None) -> dict | None:

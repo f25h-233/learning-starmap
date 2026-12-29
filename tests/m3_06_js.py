@@ -13,7 +13,7 @@ js = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
 css = (ROOT / "static" / "app.css").read_text(encoding="utf-8")
 
 for fn in ("toggleQuizSizes", "startQuiz", "submitQuizAnswer", "disputeQuizItem",
-           "quizAttach", "focusComposer"):
+           "undisputeQuizItem", "quizAttach", "focusComposer"):
     check(f"{fn} 已定义", f"function {fn}" in js or f"async function {fn}" in js)
 check("startQuiz 有并发守卫", "quizBusy" in js)
 check("判分渲染后调 renderMath", "renderMath(block)" in js)
@@ -35,5 +35,8 @@ check("quiz-sizes 的 [hidden] 真的藏得住",
       re.search(r"\.quiz-sizes\[hidden\]\s*\{[^}]*display:\s*none", css) is not None)
 check("交卷有防重入", "quizJudging" in js)
 check("判分后清理图片缓存", "quizImages.delete" in js)
+check("出题失败后恢复 1/3/5 选择行", "row.hidden = false" in js)
+check("撤销复议走 undispute 路由", "/undispute" in js)
+check("模板有撤销复议按钮", "undisputeQuizItem" in (ROOT / "templates" / "chat.html").read_text(encoding="utf-8"))
 
 raise SystemExit(finish("m3_06_js"))
